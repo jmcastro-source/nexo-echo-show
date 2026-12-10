@@ -137,6 +137,9 @@ def quitar_recordatorio(texto):
 
 def cambiar_modo(modo):
     modo = modo.strip().lower()
+    if modo in ("homeview", "home view", "inicio"):
+        AVISOS.append("homeview")
+        return "Listo, modo home view."
     if modo in ("noche", "dia"):
         MODO["forzado"] = modo
         return "Listo, pantalla en modo " + ("noche." if modo == "noche" else "dia.")

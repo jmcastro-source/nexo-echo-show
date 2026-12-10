@@ -46,7 +46,7 @@ _PERSONALIDAD_BASE = (
     "RECORDATORIOS Y PANTALLA DEL ECHO: si @@NOMBRE@@ pide que le recuerdes algo, responde SOLO "
     "#RECORDAR|<texto corto>. Si pide quitar un recordatorio: #QUITAR|<palabra clave>. "
     "Si pide modo noche o apagar la pantalla: #PANTALLA|noche; modo dia o encender pantalla: #PANTALLA|dia; "
-    "que la pantalla decida sola segun la luz: #PANTALLA|auto. Una linea por cada pedido, sin mas palabras.\n\n"
+    "que la pantalla decida sola segun la luz: #PANTALLA|auto; modo home view (caras): #PANTALLA|homeview. Una linea por cada pedido, sin mas palabras.\n\n"
     "IMESSAGE: si @@NOMBRE@@ pide mandar un mensaje a alguien, responde SOLO "
     "#MENSAJE|<nombre del contacto>|<texto del mensaje en primera persona de @@NOMBRE@@>. "
     "FACETIME: si pide llamar a alguien por FaceTime responde SOLO #LLAMAR|<nombre del contacto>|video "
@@ -722,6 +722,8 @@ noche.addEventListener('click', () => window.despertarPantalla(120));
 async function traerPanel() {
   try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {}
   if ((panel.avisos || []).includes('abrir_ajustes') && window.abrirAjustes) window.abrirAjustes();
+  if ((panel.avisos || []).includes('homeview')) window.entrarHomeView();
+  if (!window.yaArranque && panel.ajustes && panel.ajustes.configurado) { window.yaArranque = true; if (window.entrarHomeView) window.entrarHomeView(); }
   if (panel.ajustes && !panel.ajustes.configurado && !localStorage.getItem('nexoAjustesDespues') && window.abrirAjustes) window.abrirAjustes();
   decidirNoche();
 }
@@ -813,6 +815,11 @@ document.getElementById('apps').addEventListener('click', e => {
     burbuja(frases[k] || '', 'nexo');
   }
 });
+window.entrarHomeView = function () {
+  if (typeof ES_ECHO === 'undefined' || !ES_ECHO) return;
+  const ini = document.getElementById('inicio'); if (ini) ini.classList.remove('on');
+  irACara(0); caras.classList.add('on'); ultimaActividad = Date.now();
+};
 document.getElementById('hablar').addEventListener('click', () => { caras.classList.remove('on'); inicio.classList.remove('on'); ultimaActividad = Date.now(); });
 ['touchstart', 'click', 'keydown'].forEach(t => document.addEventListener(t, () => { ultimaActividad = Date.now(); }, true));
 const ES_ECHO = /Android/i.test(navigator.userAgent) || /[?&]caras=1/.test(location.search);
@@ -882,6 +889,7 @@ ajEl('aj_guardar').addEventListener('click', async () => {
   try { await fetch('/ajustes', { method: 'POST', body: JSON.stringify(cuerpo) }); } catch (e) {}
   ajEl('ajustes').classList.remove('on'); await traerPanel();
   burbuja('Listo. Me activas diciendo “' + (panel.ajustes.palabra || 'nexo') + '”.', 'nexo');
+  window.entrarHomeView();
 });
 ajEl('aj_cerrar').addEventListener('click', () => { localStorage.setItem('nexoAjustesDespues', '1'); ajEl('ajustes').classList.remove('on'); });
 ajEl('ajbtn').addEventListener('click', () => window.abrirAjustes());
@@ -994,7 +1002,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v21';
+const CACHE = 'nexo-v22';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
