@@ -15,3 +15,4 @@ nexo.log
 __pycache__/
 fondo.txt
 dist/
+.DS_Store
