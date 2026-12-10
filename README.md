@@ -115,3 +115,6 @@ Hora, fecha, luces, pausar/siguiente música y "abre ..." se responden **al inst
 
 ## Dos cerebros: Claude y ChatGPT
 Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a su **límite** o falla, pasa solo a **ChatGPT** (con la sesión de la app ChatGPT/Codex del Mac, en modo solo lectura) durante 15 minutos y luego reintenta Claude. Si tu `codex` está en otra ruta, pon `CODEX_RUTA=...` en `llaves.txt`.
+
+## Tus listas de Apple Music
+"Nexo, pon mi playlist de música favorita" / "pon mi lista Ema" / "pon estrella": busca entre tus listas (sin importar acentos ni mayúsculas, salta las vacías) y si no hay lista, busca la canción en tu biblioteca. Suena en el Mac.

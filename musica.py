@@ -16,6 +16,53 @@ def _osa(script, *args):
     return r.stdout.strip()
 
 
+_cache = {"t": 0.0, "nombres": []}
+
+
+def _norm(t):
+    import re, unicodedata
+    t = unicodedata.normalize("NFD", (t or "").lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", t).split())
+
+
+def _nombres_playlists():
+    import time
+    if time.time() - _cache["t"] > 300 or not _cache["nombres"]:
+        out = _osa('tell application "Music" to get name of every user playlist')
+        _cache["nombres"] = [n.strip() for n in out.split(", ") if n.strip()]
+        _cache["t"] = time.time()
+    return _cache["nombres"]
+
+
+ALIAS = {"favorita": ["mis preferidas", "canciones favoritas"], "favoritas": ["mis preferidas", "canciones favoritas"],
+         "preferida": ["mis preferidas"], "preferidas": ["mis preferidas"], "musica favorita": ["mis preferidas", "canciones favoritas"]}
+
+
+def _buscar_playlist(q):
+    """Nombre real de una lista de Apple Music que se parezca a lo que pidio, o None."""
+    nq = _norm(q)
+    nombres = _nombres_playlists()
+    cands = []
+    for palabra, opciones in ALIAS.items():
+        if palabra in nq.split() or nq == palabra:
+            for o in opciones:
+                cands += [n for n in nombres if _norm(n) == o]
+    cands += [n for n in nombres if _norm(n) == nq]
+    cands += sorted([n for n in nombres if nq and (nq in _norm(n) or (len(_norm(n)) > 2 and _norm(n) in nq.split()))], key=len)
+    vistos = []
+    for n in cands:
+        if n in vistos:
+            continue
+        vistos.append(n)
+        try:
+            if int(_osa('on run argv\ntell application "Music" to return count of tracks of (first user playlist whose name is item 1 of argv)\nend run', n)) > 0:
+                return n
+        except Exception:
+            continue
+    return None
+
+
 def accion(servicio, que, consulta=""):
     servicio = (servicio or "apple").strip().lower()
     app = APPS.get("spotify" if "spot" in servicio else "apple")
@@ -42,9 +89,14 @@ def accion(servicio, que, consulta=""):
             return "Listo, volumen al %d por ciento." % n
         # reproducir
         if app == "Music" and q:
+            nombre = _buscar_playlist(q)
+            if nombre:
+                _osa('on run argv\ntell application "Music"\nset shuffle enabled to false\nplay (first user playlist whose name is item 1 of argv)\nend tell\nend run', nombre)
+                return "Listo, pongo tu lista %s." % nombre
+        if app == "Music" and q:
             sc = ('on run argv\nset q to item 1 of argv\ntell application "Music"\n'
                   'try\nplay (first playlist whose name contains q)\nreturn "lista"\nend try\n'
-                  'set r to (search playlist "Library" for q)\nif (count of r) > 0 then\nplay (item 1 of r)\nreturn "cancion"\nend if\n'
+                  'set r to (search (first library playlist) for q)\nif (count of r) > 0 then\nplay (item 1 of r)\nreturn "cancion"\nend if\n'
                   'return "nada"\nend tell\nend run')
             res = _osa(sc, q)
             if res == "nada":

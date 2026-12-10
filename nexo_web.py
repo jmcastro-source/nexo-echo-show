@@ -352,6 +352,9 @@ def _rapido(texto):
     if re.search(r"\b(lee|leeme|leer)\b.*\b(receta|nota)\b", n):
         pantalla.AVISOS.append("leer")
         return "Te la leo."
+    m = re.match(r"^(?:pon|poner|ponme|reproduce|reproducir|toca)\s+(?:mi\s+|la\s+|mis\s+)?(?:(?:playlist|lista|musica)(?:\s+de)?\s+)?(.+)$", n)
+    if m and not re.search(r"\b(luz|luces|abanico|alarma|temporizador)\b", n):
+        return musica.accion("spotify" if "spotify" in n else "apple", "reproducir", m.group(1).replace("en spotify", "").strip())
     m = re.match(r"^(?:abre|abrir|abreme)\s+(.+)$", n)
     if m:
         return _abrir_app(m.group(1).title())
