@@ -1679,7 +1679,7 @@ class Handler(BaseHTTPRequestHandler):
             with os.fdopen(fd, "wb") as f:
                 f.write(datos)
             res = subprocess.run(
-                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ", \u00bfqu\u00e9 hora es? Enciende la luz. Apaga la luz. Pon m\u00fasica.",
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ", \u00bfqu\u00e9 hora es? Enciende la luz. Apaga la luz. Pon mi m\u00fasica favorita. Pon mi playlist. Pausa la m\u00fasica.",
                  "-nt", "-np", "-bs", "1", "-ac", str(min(1500, max(256, int(max(0, largo - 44) / 32000 * 50) + 128)))],
                 capture_output=True, text=True, timeout=60,
             )
