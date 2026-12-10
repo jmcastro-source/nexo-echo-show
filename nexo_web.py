@@ -315,6 +315,7 @@ def _control_mac(n):
 
 def _aplauso(presencia):
     """Doble aplauso: si la camara ve a alguien, enciende (o apaga si ya estan prendidas) los aparatos de ESTA habitacion."""
+    _tlog("aplauso recibido, presencia=%s" % presencia)
     cuarto = [x for x in pantalla.ajustes().get("cuarto", []) if casa is not None and x in casa.DISPOSITIVOS]
     if not cuarto:
         return {"ok": False, "info": "Elige en Ajustes cuales luces son de esta habitacion."}
@@ -885,12 +886,13 @@ function dichoDeOido(dicho) {
     if (quedaVoz) mandarAlOido(todo, tasa);
   }
 
-  let ultAplauso = 0, candAplauso = null, rmsAnterior = 0.01, aplausoBloqueo = 0;
+  let ultAplauso = 0, candAplauso = null, rmsAnterior = 0.01, picoAnterior = 0, aplausoBloqueo = 0;
   function detectarAplauso(datos, ms) {
     let pico = 0, e = 0;
     for (let i = 0; i < datos.length; i++) { const a = Math.abs(datos[i]); if (a > pico) pico = a; e += datos[i] * datos[i]; }
     const rms = Math.sqrt(e / datos.length), previo = rmsAnterior;
     rmsAnterior = rms;
+    const picoPrevio = picoAnterior; picoAnterior = pico;
     if (!escuchaActiva || hablando || Date.now() < aplausoBloqueo) { candAplauso = null; return; }
     if (candAplauso) {                       // un aplauso empieza fuerte y se apaga rapido; la voz se sostiene
       const ok = rms < candAplauso.rms * 0.5, t = candAplauso.t; candAplauso = null;
@@ -901,7 +903,7 @@ function dichoDeOido(dicho) {
       }
       return;
     }
-    if (pico > 0.25 && rms > 5 * Math.max(previo, 0.005)) candAplauso = { rms, t: Date.now() };
+    if (pico > 0.3 && picoPrevio < pico * 0.5) candAplauso = { rms, t: Date.now() };
   }
   async function hacerAplauso() {
     const presencia = Date.now() - (window.ultimoMovimiento || 0) < 60000;
@@ -1302,7 +1304,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v27';
+const CACHE = 'nexo-v30';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1685,6 +1687,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._enviar(404, b"no", "text/plain")
         elif ruta == "/enviar":
             self._enviar(200, PAGINA_ENVIAR.encode("utf-8"), "text/html; charset=utf-8")
+        elif ruta == "/aplauso-pico":
+            _tlog("pico de sonido " + self.path.split("?", 1)[-1])
+            self._enviar(200, b"ok", "text/plain")
         elif ruta == "/voces":
             self._enviar(200, json.dumps(_voces_mac()).encode("utf-8"))
         elif ruta == "/voz":
