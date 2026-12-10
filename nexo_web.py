@@ -62,7 +62,8 @@ _PERSONALIDAD_BASE = (
     "MUSICA: #MUSICA|apple|reproducir|<cancion, artista o lista> (o |spotify|). Acciones: reproducir, pausar, siguiente, anterior, volumen|<0-100>. "
     "Si no dice el servicio, usa apple.\n"
     "CONTROL DEL IMAC: si pide abrir una app del iMac, responde SOLO #ABRIR|<nombre de la app>. "
-    "Si pide que le leas lo que envio desde el iPhone (receta o nota): #LEER."
+    "Si pide que le leas lo que envio desde el iPhone (receta o nota): #LEER. "
+    "Nunca apagues, reinicies ni borres nada del iMac."
 )
 
 # Oido de Nexo: whisper.cpp local (para aparatos sin reconocimiento de voz, como el Echo).
@@ -251,6 +252,67 @@ def _abrir_app(nombre):
     return "No encuentro la app " + nombre + " en el iMac."
 
 
+PROTEGIDAS = {"finder", "claude", "chatgpt", "system settings", "loginwindow"}
+
+
+def _apps_abiertas():
+    out = subprocess.run(["osascript", "-e", 'tell application "System Events" to get name of (every process whose background only is false)'],
+                         capture_output=True, text=True, timeout=15).stdout
+    return [x.strip() for x in out.split(",") if x.strip()]
+
+
+def _osa1(codigo):
+    return subprocess.run(["osascript", "-e", codigo], capture_output=True, text=True, timeout=15).stdout.strip()
+
+
+def _control_mac(n):
+    """Control basico y seguro del iMac por voz. Nunca apaga, reinicia ni borra nada. Devuelve texto o None."""
+    if re.search(r"\b(sube|subir|aumenta|mas)\b.*\bvolumen\b|\bvolumen\b.*\b(mas fuerte|arriba)\b", n):
+        v = min(100, int(_osa1("output volume of (get volume settings)") or 50) + 15)
+        _osa1("set volume output volume %d" % v)
+        return "Volumen al %d por ciento." % v
+    if re.search(r"\b(baja|bajar|disminuye|menos)\b.*\bvolumen\b|\bvolumen\b.*\b(mas bajo|abajo)\b", n):
+        v = max(0, int(_osa1("output volume of (get volume settings)") or 50) - 15)
+        _osa1("set volume output volume %d" % v)
+        return "Volumen al %d por ciento." % v
+    m = re.search(r"\bvolumen\b.*?\b(\d{1,3})\b", n)
+    if m:
+        v = max(0, min(100, int(m.group(1))))
+        _osa1("set volume output volume %d" % v)
+        return "Volumen al %d por ciento." % v
+    if re.search(r"\b(silencia|silenciar|mute|calla el (mac|imac))\b", n):
+        _osa1("set volume output muted true")
+        return "Listo, en silencio."
+    if re.search(r"\bquita el silencio\b|\bactiva el sonido\b", n):
+        _osa1("set volume output muted false")
+        return "Listo, con sonido."
+    if re.search(r"\b(bloquea|bloquear)\b.*\b(pantalla|imac|mac)\b|\bduerme (la )?pantalla\b|\bapaga (la )?pantalla\b", n):
+        subprocess.Popen(["pmset", "displaysleepnow"])
+        return "Listo, pantalla apagada."
+    m = re.match(r"^(?:cierra|cerrar|sal de|quita)\s+(?:la\s+|el\s+)?(?:app\s+|aplicacion\s+)?(.+)$", n)
+    if m:
+        objetivo = m.group(1)
+        for nombre in _apps_abiertas():
+            if _norm(nombre) == objetivo or _norm(nombre).startswith(objetivo):
+                if _norm(nombre) in PROTEGIDAS:
+                    return "Esa app la dejo abierta por seguridad."
+                subprocess.run(["osascript", "-e", 'tell application "%s" to quit' % nombre.replace('"', "")], timeout=15)
+                return "Listo, cerre " + nombre + "."
+        return "No veo abierta la app " + objetivo + "."
+    m = re.match(r"^(?:busca|buscar|googlea|investiga)\s+(?:en (?:internet|google)\s+)?(.+)$", n)
+    if m:
+        import urllib.parse
+        subprocess.run(["open", "https://www.google.com/search?q=" + urllib.parse.quote(m.group(1))], timeout=15)
+        return "Listo, busque " + m.group(1) + " en el iMac."
+    if re.search(r"\b(toma|haz|saca)\b.*\bcaptura\b|\bcaptura de pantalla\b", n):
+        ruta = os.path.expanduser("~/Desktop/Captura Nexo %s.png" % time.strftime("%H-%M-%S"))
+        subprocess.run(["screencapture", "-x", ruta], timeout=15)
+        return "Listo, guarde la captura en el escritorio."
+    if re.search(r"\bque apps? (tengo|hay|estan) abiertas?\b|\bque (tengo )?abierto\b", n):
+        return "Tienes abiertas: " + ", ".join(_apps_abiertas()[:8]) + "."
+    return None
+
+
 def _enviar_a_mac(url):
     """Un enlace de musica (Apple Music / Spotify) se abre en el Mac; suena en sus bocinas."""
     if re.match(r"^https?://(music\.apple\.com|open\.spotify\.com)/", url or ""):
@@ -353,6 +415,9 @@ def _rapido(texto):
     if re.search(r"\b(lee|leeme|leer)\b.*\b(receta|nota)\b", n):
         pantalla.AVISOS.append("leer")
         return "Te la leo."
+    ctl = _control_mac(n)
+    if ctl:
+        return ctl
     m = re.match(r"^(?:pon|poner|ponme|reproduce|reproducir|toca)\s+(?:mi\s+|la\s+|mis\s+)?(?:(?:playlist|lista|musica)(?:\s+de)?\s+)?(.+)$", n)
     if m and not re.search(r"\b(luz|luces|abanico|alarma|temporizador)\b", n):
         return musica.accion("spotify" if "spotify" in n else "apple", "reproducir", m.group(1).replace("en spotify", "").strip())
