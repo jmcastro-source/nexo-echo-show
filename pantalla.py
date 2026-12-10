@@ -19,6 +19,7 @@ RUTA_RECORD = os.path.join(AQUI, "recordatorios.json")
 
 CONFIG_BASE = {
     "modo_noche": {"automatico": True, "umbral_noche": 30, "umbral_dia": 50, "segundos_para_noche": 20},
+    "ajustes": {"configurado": False, "idioma": "es", "pais": "", "voz": "", "palabra": "nexo"},
     "widgets": [
         {"tipo": "hora"},
         {"tipo": "fecha"},
@@ -38,6 +39,7 @@ def leer_config():
             c = json.load(f)
         base = json.loads(json.dumps(CONFIG_BASE))
         base["modo_noche"].update(c.get("modo_noche", {}))
+        base["ajustes"].update(c.get("ajustes", {}))
         if isinstance(c.get("widgets"), list):
             base["widgets"] = c["widgets"]
         return base
@@ -47,6 +49,55 @@ def leer_config():
         return json.loads(json.dumps(CONFIG_BASE))
     except Exception:
         return json.loads(json.dumps(CONFIG_BASE))
+
+
+# ---------- ajustes (idioma, pais, voz, palabra de activacion) ----------
+IDIOMAS_WHISPER = {"es": "es", "en": "en", "pt": "pt", "fr": "fr", "it": "it", "de": "de"}
+NOMBRES_IDIOMA = {"es": "espanol", "en": "ingles", "pt": "portugues", "fr": "frances", "it": "italiano", "de": "aleman"}
+
+
+def ajustes():
+    return leer_config()["ajustes"]
+
+
+def _guardar_config_completa(cfg):
+    try:
+        with open(RUTA_CONFIG, "r", encoding="utf-8") as f:
+            actual = json.load(f)
+    except Exception:
+        actual = {}
+    actual.update(cfg)
+    with open(RUTA_CONFIG, "w", encoding="utf-8") as f:
+        json.dump(actual, f, ensure_ascii=False, indent=2)
+
+
+def guardar_ajustes(nuevos):
+    import re
+    a = ajustes()
+    if nuevos.get("idioma") in IDIOMAS_WHISPER:
+        a["idioma"] = nuevos["idioma"]
+    if isinstance(nuevos.get("pais"), str) and re.fullmatch(r"[A-Za-z]{0,3}", nuevos["pais"]):
+        a["pais"] = nuevos["pais"].upper()
+    if isinstance(nuevos.get("voz"), str):
+        a["voz"] = nuevos["voz"][:80]
+    if isinstance(nuevos.get("palabra"), str):
+        pal = " ".join(nuevos["palabra"].lower().split())[:20]
+        if re.fullmatch(r"[a-z0-9\u00e0-\u00ff ]{2,20}", pal):
+            a["palabra"] = pal
+    a["configurado"] = True
+    _guardar_config_completa({"ajustes": a})
+    return a
+
+
+def cambiar_palabra(texto):
+    pal = " ".join(texto.lower().replace('"', " ").split())
+    if len(pal) < 2:
+        return "No entendi la palabra nueva."
+    antes = ajustes()["palabra"]
+    a = guardar_ajustes({"palabra": pal})
+    if a["palabra"] != pal:
+        return "Esa palabra no sirve. Usa 2 a 20 letras, sin simbolos."
+    return "Listo. Ahora me activas diciendo " + pal + ". Antes era " + antes + "."
 
 
 # ---------- recordatorios ----------
@@ -323,10 +374,21 @@ def recordatorios_apple():
     return _apple["lista"]
 
 
+AVISOS = []
+
+
+def _tomar_avisos():
+    salida = list(AVISOS)
+    del AVISOS[:]
+    return salida
+
+
 def datos():
     cfg = leer_config()
     return {
         "config": cfg["modo_noche"],
+        "ajustes": cfg["ajustes"],
+        "avisos": _tomar_avisos(),
         "widgets": cfg["widgets"],
         "forzado": MODO["forzado"],
         "eventos": eventos_proximos() if any(w.get("tipo") == "calendario" for w in cfg["widgets"]) else [],

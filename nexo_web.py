@@ -11,6 +11,7 @@ import tempfile
 import urllib.request
 import pantalla
 import mensajes
+import musica
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -53,7 +54,11 @@ _PERSONALIDAD_BASE = (
     "La llamada se hace en el iMac, no en el Echo; dilo si te lo preguntan. "
     "El sistema le preguntara si lo envia. Cuando el conteste que si (despues de esa pregunta) responde SOLO "
     "#ENVIAR_SI. Si contesta que no o cambia de idea, responde SOLO #ENVIAR_NO. "
-    "NUNCA escribas #ENVIAR_SI por tu cuenta ni sin que el haya dicho que si."
+    "NUNCA escribas #ENVIAR_SI por tu cuenta ni sin que el haya dicho que si.\n\n"
+    "PALABRA DE ACTIVACION: si pide cambiar la palabra con la que lo activa, responde SOLO #PALABRA|<palabra nueva>. "
+    "Si pide abrir los ajustes (idioma, pais, voz): #AJUSTES.\n"
+    "MUSICA: #MUSICA|apple|reproducir|<cancion, artista o lista> (o |spotify|). Acciones: reproducir, pausar, siguiente, anterior, volumen|<0-100>. "
+    "Si no dice el servicio, usa apple."
 )
 
 # Oido de Nexo: whisper.cpp local (para aparatos sin reconocimiento de voz, como el Echo).
@@ -107,6 +112,13 @@ PERSONALIDAD = (_PERSONALIDAD_BASE.replace("@@NOMBRE@@", NOMBRE)
                 .replace("@@LISTA@@", _aparatos or "- (ninguno configurado todavia)"))
 
 
+def _nota_idioma():
+    a = pantalla.ajustes()
+    nombre = pantalla.NOMBRES_IDIOMA.get(a["idioma"], "espanol")
+    extra = " (pais: %s)" % a["pais"] if a["pais"] else ""
+    return "\nIDIOMA: responde siempre en %s%s. Tu palabra de activacion es \"%s\".\n" % (nombre, extra, a["palabra"])
+
+
 def via_api(texto, key):
     """Camino con llave de API (de pago). Solo si hay CLAUDE_KEY en llaves.txt."""
     historial.append({"role": "user", "content": texto})
@@ -114,7 +126,7 @@ def via_api(texto, key):
     datos = json.dumps({
         "model": MODELO,
         "max_tokens": 1024,
-        "system": PERSONALIDAD,
+        "system": PERSONALIDAD + _nota_idioma(),
         "messages": mensajes,
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -136,7 +148,7 @@ def via_api(texto, key):
 def via_cli(texto):
     """Camino gratis: usa el 'claude' instalado (la suscripcion del usuario)."""
     historial.append({"role": "user", "content": texto})
-    partes = [PERSONALIDAD, "", "Conversacion hasta ahora:"]
+    partes = [PERSONALIDAD + _nota_idioma(), "", "Conversacion hasta ahora:"]
     for m in historial[-16:]:
         quien = "Tu" if m["role"] == "user" else "Nexo"
         partes.append(quien + ": " + m["content"])
@@ -183,7 +195,7 @@ def _procesar(respuesta):
     """Si el cerebro pidio una accion de casa (#ACCION), la ejecuta y devuelve el aviso."""
     lineas = [l for l in respuesta.splitlines()
               if l.strip().startswith(("#ACCION", "#RECORDAR", "#QUITAR", "#PANTALLA",
-                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO"))]
+                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO", "#PALABRA", "#AJUSTES", "#MUSICA"))]
     if not lineas:
         return respuesta
     resultados = []
@@ -196,6 +208,14 @@ def _procesar(respuesta):
         elif l.startswith("#MENSAJE"):
             partes = l[len("#MENSAJE"):].lstrip("|: ").split("|", 1)
             resultados.append(mensajes.preparar(partes[0], partes[1] if len(partes) > 1 else ""))
+        elif l.startswith("#PALABRA"):
+            resultados.append(pantalla.cambiar_palabra(l[len("#PALABRA"):].lstrip("|: ")))
+        elif l.startswith("#AJUSTES"):
+            pantalla.AVISOS.append("abrir_ajustes")
+            resultados.append("Abro los ajustes.")
+        elif l.startswith("#MUSICA"):
+            pm = (l[len("#MUSICA"):].lstrip("|: ").split("|") + ["", "", ""])[:3]
+            resultados.append(musica.accion(pm[0], pm[1], pm[2]))
         elif l.startswith("#LLAMAR"):
             partes = l[len("#LLAMAR"):].lstrip("|: ").split("|", 1)
             resultados.append(mensajes.preparar_llamada(
@@ -315,6 +335,16 @@ PAGINA = """<!DOCTYPE html>
 #puntos{position:absolute;bottom:1.6vh;left:0;right:0;text-align:center;font-size:3vh;color:#1d4a43}
 #puntos b{color:#35e0c0}
 #hablar{position:absolute;right:2vw;bottom:1vh;font-size:3.4vh;background:#0b1a18;color:#35e0c0;border:1px solid #1d4a43;border-radius:3vh;padding:1vh 2vw}
+#ajustes{position:fixed;inset:0;background:#05080c;display:none;z-index:60;color:#cfeee8;font-family:-apple-system,Roboto,sans-serif;overflow:auto;padding:2vh 3vw;box-sizing:border-box}
+#ajustes.on{display:block}
+#ajustes h2{margin:0 0 1vh;font-weight:300;color:#35e0c0;letter-spacing:.08em;font-size:4vh}
+.ajg{display:grid;grid-template-columns:1fr 1fr;gap:1.4vh 3vw}
+#ajustes label{display:block;font-size:2.8vh;color:#9fd6cc}
+#ajustes select,#ajustes input{width:100%;font-size:3.2vh;padding:1.1vh 1vw;margin-top:.4vh;background:#0b1a18;color:#cfeee8;border:1px solid #1d4a43;border-radius:1.4vh;box-sizing:border-box}
+.ajb{margin-top:2vh;display:flex;gap:2vw;flex-wrap:wrap}
+.ajb button{font-size:3.2vh;padding:1.2vh 2.4vw;border-radius:2vh;border:1px solid #1d4a43;background:#0b1a18;color:#35e0c0}
+.ajb button.pri{background:#35e0c0;color:#03120f;border:0}
+#ajnota{font-size:2.4vh;opacity:.7;margin-top:1vh}
 #noche{position:fixed;inset:0;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;z-index:50;color:#2f6f65;font-family:-apple-system,Roboto,sans-serif;text-align:center}
 #noche.on{display:flex}
 #nh{font-size:30vh;line-height:1;font-weight:200;letter-spacing:.02em}
@@ -324,6 +354,13 @@ PAGINA = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+  <div id="ajustes"><h2>Ajustes de Nexo</h2><div class="ajg">
+    <div><label>Idioma<select id="aj_idioma"></select></label></div>
+    <div><label>Pa\u00eds<select id="aj_pais"></select></label></div>
+    <div><label>Voz / acento<select id="aj_voz"></select></label></div>
+    <div><label>Palabra para activarme<input id="aj_palabra" maxlength="20" autocomplete="off"></label></div>
+  </div><div id="ajnota"></div>
+  <div class="ajb"><button id="aj_probar" type="button">&#128266; Probar voz</button><button id="aj_guardar" class="pri" type="button">Guardar</button><button id="aj_cerrar" type="button">M\u00e1s tarde</button></div></div>
   <div id="inicio"><div id="apps">
     <div class="app" data-a="cal"><i>&#128197;</i>Calendario</div>
     <div class="app" data-a="rec"><i>&#9989;</i>Recordatorios</div>
@@ -333,6 +370,7 @@ PAGINA = """<!DOCTYPE html>
     <div class="app" data-a="cam"><i>&#128247;</i>Camara</div>
     <div class="app" data-a="fot"><i>&#128444;</i>Fotos</div>
     <div class="app" data-a="hab"><i>&#127908;</i>Hablar</div>
+    <div class="app" data-a="aj"><i>&#9881;</i>Ajustes</div>
   </div></div>
   <div id="caras"><div id="carril">
     <div class="cara"><div id="cr"></div><div id="cf" style="font-size:5vh;opacity:.8"></div><div id="cp" class="lista" style="margin-top:2vh"></div></div>
@@ -346,6 +384,7 @@ PAGINA = """<!DOCTYPE html>
     <div class="punto"></div>
     <h1>NEXO <small>tu asistente personal</small></h1>
     <a id="vercam" href="/camara/ver" title="Ver la camara del Echo" style="color:inherit;text-decoration:none;font-size:20px;margin-right:10px">&#128249;</a>
+    <button id="ajbtn" type="button" title="Ajustes" style="background:none;border:0;color:inherit;font-size:22px;margin-right:6px">&#9881;</button>
     <button id="instalar" type="button" title="Instalar Nexo en este dispositivo">Instalar</button>
   </header>
   <div id="chat"></div>
@@ -372,24 +411,43 @@ function burbuja(texto, clase) {
 
 // Voz: que Nexo hable
 let reiniciarEscucha = null;
+let vocesMac = [];
+fetch('/voces').then(r => r.json()).then(l => { vocesMac = l; }).catch(() => {});
+function elegirVozMac(aj) {
+  const i = aj.idioma || 'es', pais = aj.pais || '';
+  const mismoIdioma = vocesMac.filter(v => v.lang.split('-')[0] === i);
+  const v = mismoIdioma.find(x => x.lang.split('-')[1] === pais) || mismoIdioma[0];
+  return v ? v.name : '';
+}
 function hablar(texto) {
-  try {
-    if (escuchaActiva) { hablando = true; try { reconocimiento.stop(); } catch (e) {} }
-    const u = new SpeechSynthesisUtterance(texto);
-    u.lang = 'es-ES';
-    u.rate = 1.0;
-    u.onend = u.onerror = () => {
-      hablando = false;
-      if (esperandoOrden) procesando = false;
-      if (escuchaActiva && !procesando && reiniciarEscucha) setTimeout(reiniciarEscucha, 350);
-    };
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-  } catch (e) {
+  const aj = (typeof panel !== 'undefined' && panel.ajustes) || {};
+  const fin = () => {
     hablando = false;
     if (esperandoOrden) procesando = false;
     if (escuchaActiva && !procesando && reiniciarEscucha) setTimeout(reiniciarEscucha, 350);
-  }
+  };
+  try {
+    if (escuchaActiva) { hablando = true; try { reconocimiento.stop(); } catch (e) {} }
+    const usarMac = !window.speechSynthesis || (aj.voz || '').indexOf('srv:') === 0;
+    if (usarMac) {
+      // El aparato (como el Echo) no trae voz en el navegador: habla la voz del Mac, con el pais/acento elegido.
+      hablando = true;
+      const nombre = (aj.voz || '').replace(/^srv:/, '') || elegirVozMac(aj);
+      if (window.audioNexo) { try { window.audioNexo.pause(); } catch (e) {} }
+      const a = new Audio('/voz?t=' + encodeURIComponent(texto) + '&v=' + encodeURIComponent(nombre));
+      window.audioNexo = a;
+      a.onended = a.onerror = fin;
+      a.play().catch(fin);
+      return;
+    }
+    const u = new SpeechSynthesisUtterance(texto);
+    u.lang = aj.configurado ? (aj.idioma + (aj.pais ? '-' + aj.pais : '')) : 'es-ES';
+    if (aj.voz) { const v = vocesDisponibles().find(x => x.name === aj.voz); if (v) { u.voice = v; u.lang = v.lang; } }
+    u.rate = 1.0;
+    u.onend = u.onerror = fin;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch (e) { fin(); }
 }
 
 let escuchaActiva = false;
@@ -416,6 +474,7 @@ async function enviar(textoForzado) {
     if (data.respuesta) {
       burbuja(data.respuesta, 'nexo');
       hablar(data.respuesta);
+      setTimeout(() => { if (typeof traerPanel === 'function') traerPanel(); }, 400);
     } else {
       burbuja('(Ups: ' + (data.error || 'algo fallo') + ')', 'nexo');
     }
@@ -516,9 +575,15 @@ if (Rec && !/Android/i.test(navigator.userAgent)) {
     return s;
   }
 
-  function dichoDeOido(dicho) {
+  function reActivacion() {
+  const p = ((panel.ajustes && panel.ajustes.palabra) || 'nexo').toLowerCase().trim();
+  const lista = p === 'nexo' ? ['nexo', 'nexus', 'necso', 'neso', 'nekso', 'nxo', 'nesso', 'mexo', 'nexos', 'lexo'] : [p];
+  const alt = lista.map(x => x.replace(/[^a-z0-9 \u00e0-\u00ff]/gi, '').replace(/ +/g, '\\\\s+')).join('|');
+  return new RegExp('\\\\b(?:' + alt + ')\\\\b[,.!?;:]?\\\\s*(.*)$', 'i');
+}
+function dichoDeOido(dicho) {
     if (esperandoOrden) { esperandoOrden = false; procesando = false; enviar(dicho); return; }
-    const partes = dicho.match(/\\b(?:nexo|nexus|necso|neso|nekso|nxo|nesso|mexo|nexos|lexo)\\b[,.!?;:]?\\s*(.*)$/i);
+    const partes = dicho.match(reActivacion());
     if (!partes) return;
     const orden = (partes[1] || '').trim();
     if (orden.length > 1) { window.despertarPantalla(20); enviar(orden); return; }
@@ -654,7 +719,12 @@ window.reportarLuz = function (luz) {
 };
 window.despertarPantalla = function (seg) { despiertoHasta = Date.now() + (seg || 60) * 1000; ultimaActividad = Date.now(); const c = document.getElementById('caras'); if (c) c.classList.remove('on'); const ini = document.getElementById('inicio'); if (ini) ini.classList.remove('on'); decidirNoche(); };
 noche.addEventListener('click', () => window.despertarPantalla(120));
-async function traerPanel() { try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {} decidirNoche(); }
+async function traerPanel() {
+  try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {}
+  if ((panel.avisos || []).includes('abrir_ajustes') && window.abrirAjustes) window.abrirAjustes();
+  if (panel.ajustes && !panel.ajustes.configurado && !localStorage.getItem('nexoAjustesDespues') && window.abrirAjustes) window.abrirAjustes();
+  decidirNoche();
+}
 traerPanel(); setInterval(traerPanel, 20000); setInterval(decidirNoche, 1000);
 
 
@@ -736,6 +806,7 @@ document.getElementById('apps').addEventListener('click', e => {
   const a = e.target.closest('.app'); if (!a) return;
   const k = a.dataset.a; inicio.classList.remove('on');
   if (k === 'fot') irACara(1); else if (k === 'cal' || k === 'rec') irACara(2); else if (k === 'casa') irACara(3); else if (k === 'cam') irACara(4);
+  else if (k === 'aj') { caras.classList.remove('on'); window.abrirAjustes(); }
   else {
     caras.classList.remove('on');
     const frases = { msg: 'Di: “Nexo, mándale un mensaje a Mamá que ya voy”.', ft: 'Di: “Nexo, llama a Mamá por FaceTime”.', hab: 'Te escucho. Di “Nexo” y tu orden.' };
@@ -753,6 +824,67 @@ if (ES_ECHO) {
     if (caras.classList.contains('on')) pintarCaras();
   }, 1000);
 }
+
+
+// ---- Ajustes: idioma, pais, acento/voz y palabra de activacion ----
+const PAISES = { es: ['ES','MX','AR','CO','CL','PE','VE','EC','US','DO','PA','CR','GT','UY','BO','PY','HN','SV','NI','CU','PR'],
+  en: ['US','GB','AU','CA','IN','IE','NZ','ZA'], pt: ['BR','PT'], fr: ['FR','CA','BE','CH'], it: ['IT','CH'], de: ['DE','AT','CH'] };
+const NOMBRE_IDIOMA = { es: 'Español', en: 'English', pt: 'Português', fr: 'Français', it: 'Italiano', de: 'Deutsch' };
+const A2 = { spa: 'es', eng: 'en', por: 'pt', fra: 'fr', fre: 'fr', ita: 'it', deu: 'de', ger: 'de' };
+const R2 = { ESP: 'ES', MEX: 'MX', ARG: 'AR', COL: 'CO', CHL: 'CL', PER: 'PE', VEN: 'VE', ECU: 'EC', USA: 'US', GBR: 'GB', AUS: 'AU', CAN: 'CA', BRA: 'BR', PRT: 'PT', FRA: 'FR', ITA: 'IT', DEU: 'DE' };
+function partesVoz(v) {
+  const [i, r] = String(v.lang || '').replace('_', '-').split('-');
+  return { idioma: (A2[i] || i || '').toLowerCase(), pais: (R2[r] || r || '').toUpperCase() };
+}
+const ajEl = id => document.getElementById(id);
+function todasLasVoces() {
+  const del = vocesDisponibles().map(v => ({ value: v.name, label: v.name + ' · ' + v.lang, lang: v.lang }));
+  return vocesMac.map(v => ({ value: 'srv:' + v.name, label: v.name + ' · ' + v.lang, lang: v.lang })).concat(del);
+}
+function vocesDisponibles() { try { return window.speechSynthesis ? speechSynthesis.getVoices() : []; } catch (e) { return []; } }
+function nombrePais(c) { try { return new Intl.DisplayNames(['es'], { type: 'region' }).of(c) || c; } catch (e) { return c; } }
+function llenarPaises() {
+  const i = ajEl('aj_idioma').value, sel = ajEl('aj_pais'), previo = sel.value || (panel.ajustes && panel.ajustes.pais) || '';
+  const vozP = todasLasVoces().map(v => partesVoz(v)).filter(x => x.idioma === i && x.pais).map(x => x.pais);
+  const lista = Array.from(new Set((PAISES[i] || []).concat(vozP)));
+  sel.innerHTML = lista.map(c => '<option value="' + c + '">' + esc(nombrePais(c)) + ' (' + c + ')</option>').join('');
+  if (lista.includes(previo)) sel.value = previo;
+  llenarVoces();
+}
+function llenarVoces() {
+  const i = ajEl('aj_idioma').value, pais = ajEl('aj_pais').value, sel = ajEl('aj_voz');
+  const todas = todasLasVoces().filter(v => partesVoz(v).idioma === i);
+  const delPais = todas.filter(v => partesVoz(v).pais === pais);
+  const lista = delPais.length ? delPais : todas;
+  sel.innerHTML = '<option value="">Voz automática</option>' + lista.map(v => '<option value="' + esc(v.value) + '">' + esc(v.label) + '</option>').join('');
+  const guardada = panel.ajustes && panel.ajustes.voz; if (guardada && lista.some(v => v.value === guardada)) sel.value = guardada;
+  ajEl('ajnota').textContent = !todas.length ? 'Este aparato no tiene voces instaladas en ese idioma; Nexo usará la voz por defecto. Con RHVoice u otro motor puedes agregar más.'
+    : (delPais.length ? 'Acentos disponibles para ese país: ' + delPais.length + '.' : 'No hay voz de ese país en este aparato; se muestran las del idioma (' + todas.length + ').');
+}
+window.abrirAjustes = function () {
+  const a = panel.ajustes || { idioma: 'es', pais: '', voz: '', palabra: 'nexo' };
+  ajEl('aj_idioma').innerHTML = Object.keys(NOMBRE_IDIOMA).map(k => '<option value="' + k + '">' + NOMBRE_IDIOMA[k] + '</option>').join('');
+  ajEl('aj_idioma').value = a.idioma || 'es'; ajEl('aj_palabra').value = a.palabra || 'nexo';
+  ajEl('aj_pais').innerHTML = ''; llenarPaises();
+  ajEl('ajustes').classList.add('on');
+};
+ajEl('aj_idioma').addEventListener('change', () => { ajEl('aj_pais').value = ''; llenarPaises(); });
+ajEl('aj_pais').addEventListener('change', llenarVoces);
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { if (ajEl('ajustes').classList.contains('on')) llenarPaises(); };
+ajEl('aj_probar').addEventListener('click', () => {
+  const prueba = Object.assign({}, panel.ajustes || {}, { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, configurado: true });
+  const sv = panel.ajustes; panel.ajustes = prueba;
+  hablar('Hola, soy ' + (ajEl('aj_palabra').value || 'Nexo') + '. Así suena mi voz.');
+  panel.ajustes = sv;
+});
+ajEl('aj_guardar').addEventListener('click', async () => {
+  const cuerpo = { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, palabra: ajEl('aj_palabra').value };
+  try { await fetch('/ajustes', { method: 'POST', body: JSON.stringify(cuerpo) }); } catch (e) {}
+  ajEl('ajustes').classList.remove('on'); await traerPanel();
+  burbuja('Listo. Me activas diciendo “' + (panel.ajustes.palabra || 'nexo') + '”.', 'nexo');
+});
+ajEl('aj_cerrar').addEventListener('click', () => { localStorage.setItem('nexoAjustesDespues', '1'); ajEl('ajustes').classList.remove('on'); });
+ajEl('ajbtn').addEventListener('click', () => window.abrirAjustes());
 
 // Camara de seguridad: el Echo manda una foto por segundo al iMac (solo dentro de tu WiFi).
 if (/Android/i.test(navigator.userAgent) && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -862,7 +994,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v19';
+const CACHE = 'nexo-v21';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1126,6 +1258,45 @@ def _estados_casa():
     return CASA_CACHE["estados"]
 
 
+_voces_cache = {"lista": None}
+
+
+def _voces_mac():
+    """Voces reales del Mac (con su pais/acento): sirven para hablarle al Echo, que no trae voz propia en el navegador."""
+    if _voces_cache["lista"] is None:
+        import re
+        lista = []
+        try:
+            out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=20).stdout
+            for ln in out.splitlines():
+                m = re.match(r"^(.+?)\s{2,}([a-z]{2,3}_[A-Za-z0-9]{2,4})\s+#", ln)
+                if m:
+                    lista.append({"name": m.group(1).strip(), "lang": m.group(2).replace("_", "-")})
+        except Exception:
+            pass
+        _voces_cache["lista"] = lista
+    return _voces_cache["lista"]
+
+
+def _voz_a_wav(texto, voz):
+    """Texto -> audio WAV con 'say' de macOS. Devuelve bytes o None."""
+    nombres = {v["name"] for v in _voces_mac()}
+    tmpd = tempfile.mkdtemp(prefix="nexo-voz-")
+    try:
+        aiff, wav = os.path.join(tmpd, "v.aiff"), os.path.join(tmpd, "v.wav")
+        cmd = ["say", "-o", aiff]
+        if voz in nombres:
+            cmd += ["-v", voz]
+        subprocess.run(cmd + ["--", texto[:500]], timeout=40, check=True, capture_output=True)
+        subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@22050", "-c", "1", aiff, wav], timeout=40, check=True, capture_output=True)
+        with open(wav, "rb") as f:
+            return f.read()
+    except Exception:
+        return None
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _enviar(self, codigo, cuerpo, tipo="application/json"):
         self.send_response(codigo)
@@ -1175,6 +1346,16 @@ class Handler(BaseHTTPRequestHandler):
                     self._enviar(200, fh.read(), "image/png" if nom.lower().endswith(".png") else "image/jpeg")
             else:
                 self._enviar(404, b"no", "text/plain")
+        elif ruta == "/voces":
+            self._enviar(200, json.dumps(_voces_mac()).encode("utf-8"))
+        elif ruta == "/voz":
+            import urllib.parse
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            audio = _voz_a_wav((q.get("t", [""])[0] or "").strip(), (q.get("v", [""])[0] or "").strip())
+            if audio:
+                self._enviar(200, audio, "audio/wav")
+            else:
+                self._enviar(404, b"sin voz", "text/plain")
         elif ruta == "/fondo/actual":
             nom = _fondo_actual()
             if nom and nom in set(_lista_fotos()):
@@ -1270,7 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
             with os.fdopen(fd, "wb") as f:
                 f.write(datos)
             res = subprocess.run(
-                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "4", "-l", "es", "--prompt", "Nexo, enciende la luz de la escalera.",
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "4", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ".",
                  "-nt", "-np"],
                 capture_output=True, text=True, timeout=60,
             )
@@ -1286,6 +1467,14 @@ class Handler(BaseHTTPRequestHandler):
                     pass
 
     def do_POST(self):
+        if self.path == "/ajustes":
+            try:
+                largo = int(self.headers.get("Content-Length", 0))
+                a = pantalla.guardar_ajustes(json.loads(self.rfile.read(largo) or b"{}"))
+                self._enviar(200, json.dumps({"ok": True, "ajustes": a}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
         if self.path == "/fondo":
             try:
                 largo = int(self.headers.get("Content-Length", 0))

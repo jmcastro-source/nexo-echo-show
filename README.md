@@ -93,3 +93,9 @@ MIT. Hecho con ayuda de Claude.
 ```
 - `Nexo.app` es universal (Intel y Apple Silicon), macOS 11 o más nuevo. Está firmada "ad hoc": la primera vez, clic derecho → Abrir.
 - `Nexo.ipa` (iOS 14+) **no está firmada**: instálala con tu Apple ID usando AltStore, Sideloadly o Xcode (con cuenta gratis dura 7 días). La App Store y el Apple Watch requieren una cuenta de desarrollador de Apple de pago.
+
+## Ajustes por voz o pantalla
+- **Palabra de activación:** di "Nexo, cambia la palabra de activación a Jarvis" o abre ⚙ **Ajustes**.
+- **Primer arranque:** el asistente de ajustes te pregunta idioma, país, voz/acento y la palabra para activarlo.
+- **Voces y acentos:** salen de las voces instaladas en tu Mac (`say -v ?`). Para más países: Ajustes del Sistema → Accesibilidad → Contenido hablado → Voz del sistema → Administrar voces.
+- **Música:** "Nexo, pon música de ..." controla **Apple Music** (app Música del Mac). Spotify solo si instalas su app de escritorio; por nombre no puede reproducir sin cuenta de desarrollador. La música suena en las bocinas del Mac.
