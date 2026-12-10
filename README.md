@@ -26,7 +26,7 @@ voz con la palabra **"Nexo"**, control de luces, **modo noche**, calendario, rec
 
 ### 1. En tu Mac
 ```bash
-git clone https://github.com/TU-USUARIO/nexo-echo-show.git
+git clone https://github.com/jmcastro-source/nexo-echo-show.git
 cd nexo-echo-show
 cp llaves.ejemplo.txt llaves.txt          # edítalo con tu nombre y tu token
 cp dispositivos.ejemplo.json dispositivos.json   # tus luces Kasa: nombre -> [IP, tipo]
