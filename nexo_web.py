@@ -1447,6 +1447,12 @@ b.onclick=async()=>{ok.textContent='Enviando...';
 </script></body></html>'''
 
 
+import threading as _th
+_whisper_sem = _th.Semaphore(1)
+_cola_lock = _th.Lock()
+_cola = {"n": 0}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _enviar(self, codigo, cuerpo, tipo="application/json"):
         self.send_response(codigo)
@@ -1597,13 +1603,19 @@ class Handler(BaseHTTPRequestHandler):
             self._enviar(200, json.dumps(
                 {"error": "whisper no esta instalado en el iMac todavia"}).encode("utf-8"))
             return
+        with _cola_lock:
+            if _cola["n"] >= 2:
+                self._enviar(200, json.dumps({"texto": ""}).encode("utf-8"))
+                return
+            _cola["n"] += 1
+        _whisper_sem.acquire()
         ruta = None
         try:
             fd, ruta = tempfile.mkstemp(suffix=".wav", dir=AQUI)
             with os.fdopen(fd, "wb") as f:
                 f.write(datos)
             res = subprocess.run(
-                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "4", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ".",
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ".",
                  "-nt", "-np", "-bs", "1", "-ac", str(min(1500, max(256, int(max(0, largo - 44) / 32000 * 50) + 128)))],
                 capture_output=True, text=True, timeout=60,
             )
@@ -1612,6 +1624,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._enviar(200, json.dumps({"error": str(e)}).encode("utf-8"))
         finally:
+            _whisper_sem.release()
+            with _cola_lock:
+                _cola["n"] -= 1
             if ruta and os.path.exists(ruta):
                 try:
                     os.remove(ruta)
