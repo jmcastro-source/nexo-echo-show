@@ -170,7 +170,7 @@ def via_cli(texto):
     if token and token != "PEGA_AQUI":
         entorno["CLAUDE_CODE_OAUTH_TOKEN"] = token
     res = subprocess.run(
-        [CLAUDE_BIN, "-p", prompt, "--model", "sonnet"],
+        [CLAUDE_BIN, "-p", prompt, "--model", "haiku"],
         capture_output=True, text=True, timeout=120, env=entorno,
     )
     salida = (res.stdout or "").strip()
@@ -280,10 +280,67 @@ def _dijo_si(t):
     return bool(re.match(r"^\W*(si|sí|claro|dale|ok|okay|enviar?lo|manda(lo)?|envia(lo)?|adelante|por favor)\b", t.strip().lower()))
 
 
+def _norm(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", (t or "").lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", t).split())
+
+
+_HORAS = ["doce", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once"]
+
+
+def _rapido(texto):
+    """Respuestas al instante (como Alexa), sin pasar por el cerebro lento. Devuelve texto o None."""
+    import time as _t
+    n = _norm(texto)
+    if re.search(r"\bque hora es\b|\bla hora\b", n):
+        h, m = int(_t.strftime("%H")), int(_t.strftime("%M"))
+        h12 = h % 12
+        parte = "de la madrugada" if h < 6 else "de la manana" if h < 12 else "de la tarde" if h < 19 else "de la noche"
+        base = ("Es la " if h12 == 1 else "Son las ") + _HORAS[h12]
+        return base + ("" if m == 0 else " y " + str(m)) + " " + parte + "."
+    if re.search(r"\bque (dia|fecha) es\b|\ba cuanto estamos\b", n):
+        dias = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+        meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+        t = _t.localtime()
+        return "Hoy es %s %d de %s." % (dias[t.tm_wday], t.tm_mday, meses[t.tm_mon - 1])
+    if re.search(r"\b(pausa|pausar|para|parar|deten)\b.*\b(musica|cancion)\b|^(pausa|pausar)$", n):
+        return musica.accion("apple", "pausar")
+    if re.search(r"\b(siguiente|proxima|next)\b.*\b(cancion|musica)\b|^siguiente$", n):
+        return musica.accion("apple", "siguiente")
+    if re.search(r"\b(cancion|musica) anterior\b", n):
+        return musica.accion("apple", "anterior")
+    if re.search(r"\b(lee|leeme|leer)\b.*\b(receta|nota)\b", n):
+        pantalla.AVISOS.append("leer")
+        return "Te la leo."
+    m = re.match(r"^(?:abre|abrir|abreme)\s+(.+)$", n)
+    if m:
+        return _abrir_app(m.group(1).title())
+    m = re.match(r"^(?:por favor )?(enciende|prende|apaga|apagar|encender|prender)\s+(?:la |el |las |los )?(.+)$", n)
+    if m and casa is not None:
+        accion = "encender" if m.group(1) in ("enciende", "prende", "encender", "prender") else "apagar"
+        resto = m.group(2)
+        mejor = None
+        for nombre in casa.DISPOSITIVOS:
+            nn = _norm(nombre)
+            toks = [x for x in nn.split() if x not in ("luz", "de", "la", "el")]
+            if toks and all(x in resto.split() for x in toks) and (mejor is None or len(nn) > len(mejor[1])):
+                mejor = (nombre, nn)
+        if mejor:
+            return _aplicar_accion(accion + "|" + mejor[0])
+    return None
+
+
 def preguntar_a_nexo(texto):
     """Elige el cerebro: si hay llave de API la usa; si no, el 'claude' gratis."""
     global ULTIMO_TEXTO
     ULTIMO_TEXTO = texto
+    rapida = _rapido(texto)
+    if rapida:
+        historial.append({"role": "user", "content": texto})
+        historial.append({"role": "assistant", "content": rapida})
+        return rapida
     key = leer_valor("CLAUDE_KEY")
     if key and key != "PEGA_AQUI":
         respuesta = via_api(texto, key)
@@ -1064,7 +1121,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v24';
+const CACHE = 'nexo-v25';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1547,7 +1604,7 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(datos)
             res = subprocess.run(
                 [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "4", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ".",
-                 "-nt", "-np"],
+                 "-nt", "-np", "-bs", "1", "-ac", str(min(1500, max(256, int(max(0, largo - 44) / 32000 * 50) + 128)))],
                 capture_output=True, text=True, timeout=60,
             )
             texto = limpiar_texto_oido(res.stdout or "")

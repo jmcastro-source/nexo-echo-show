@@ -109,3 +109,6 @@ MIT. Hecho con ayuda de Claude.
 ## Asistente dentro del home view
 - Al decir la palabra de activación **no se abre el chat**: te quedas en el home view y aparece una **barra de color abajo** (verde-azul = te escucho, naranja = pensando, morado = hablando) con lo que se dijo.
 - En los Ajustes el asistente pregunta si el dueño tiene **TDAH**; si dice que sí, responde muy corto, un paso a la vez y una sola pregunta. También se le puede decir por voz.
+
+## Respuestas rápidas (como Alexa)
+Hora, fecha, luces, pausar/siguiente música y "abre ..." se responden **al instante** sin pasar por el cerebro; lo demás usa el modelo rápido (Haiku). El oído (whisper) usa búsqueda voraz y contexto corto: ~1 s por frase.
