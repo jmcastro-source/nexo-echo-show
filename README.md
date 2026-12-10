@@ -105,3 +105,7 @@ MIT. Hecho con ayuda de Claude.
 - El Echo salta a la cara **Enviado desde tu iPhone** y te avisa. Di "Nexo, léeme la receta" para que la lea en voz alta.
 - Enlaces de **Apple Music** o **Spotify**: se abren en el Mac y suenan en sus bocinas (el Echo 2019 no puede reproducirlos por sí solo).
 - Por voz: "Nexo, abre Safari" abre una app del Mac.
+
+## Asistente dentro del home view
+- Al decir la palabra de activación **no se abre el chat**: te quedas en el home view y aparece una **barra de color abajo** (verde-azul = te escucho, naranja = pensando, morado = hablando) con lo que se dijo.
+- En los Ajustes el asistente pregunta si el dueño tiene **TDAH**; si dice que sí, responde muy corto, un paso a la vez y una sola pregunta. También se le puede decir por voz.

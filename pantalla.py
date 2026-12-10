@@ -19,7 +19,7 @@ RUTA_RECORD = os.path.join(AQUI, "recordatorios.json")
 
 CONFIG_BASE = {
     "modo_noche": {"automatico": True, "umbral_noche": 30, "umbral_dia": 50, "segundos_para_noche": 20},
-    "ajustes": {"configurado": False, "idioma": "es", "pais": "", "voz": "", "palabra": "nexo"},
+    "ajustes": {"configurado": False, "idioma": "es", "pais": "", "voz": "", "palabra": "nexo", "tdah": ""},
     "widgets": [
         {"tipo": "hora"},
         {"tipo": "fecha"},
@@ -78,6 +78,8 @@ def guardar_ajustes(nuevos):
         a["idioma"] = nuevos["idioma"]
     if isinstance(nuevos.get("pais"), str) and re.fullmatch(r"[A-Za-z]{0,3}", nuevos["pais"]):
         a["pais"] = nuevos["pais"].upper()
+    if nuevos.get("tdah") in ("si", "no", "nd"):
+        a["tdah"] = nuevos["tdah"]
     if isinstance(nuevos.get("voz"), str):
         a["voz"] = nuevos["voz"][:80]
     if isinstance(nuevos.get("palabra"), str):
@@ -87,6 +89,15 @@ def guardar_ajustes(nuevos):
     a["configurado"] = True
     _guardar_config_completa({"ajustes": a})
     return a
+
+
+def cambiar_tdah(valor):
+    v = valor.strip().lower()
+    v = "si" if v.startswith(("si", "s\u00ed", "yes", "true")) else ("no" if v.startswith("no") else "")
+    if not v:
+        return "No entendi. Dime si tienes TDAH o no."
+    guardar_ajustes({"tdah": v})
+    return "Listo, lo recordare. Te hablare corto y un paso a la vez." if v == "si" else "Listo, anotado."
 
 
 def cambiar_palabra(texto):

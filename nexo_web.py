@@ -57,7 +57,7 @@ _PERSONALIDAD_BASE = (
     "#ENVIAR_SI. Si contesta que no o cambia de idea, responde SOLO #ENVIAR_NO. "
     "NUNCA escribas #ENVIAR_SI por tu cuenta ni sin que el haya dicho que si.\n\n"
     "PALABRA DE ACTIVACION: si pide cambiar la palabra con la que lo activa, responde SOLO #PALABRA|<palabra nueva>. "
-    "Si pide abrir los ajustes (idioma, pais, voz): #AJUSTES.\n"
+    "Si pide abrir los ajustes (idioma, pais, voz): #AJUSTES. Si dice si tiene o no TDAH: #TDAH|si o #TDAH|no.\n"
     "MUSICA: #MUSICA|apple|reproducir|<cancion, artista o lista> (o |spotify|). Acciones: reproducir, pausar, siguiente, anterior, volumen|<0-100>. "
     "Si no dice el servicio, usa apple.\n"
     "CONTROL DEL IMAC: si pide abrir una app del iMac, responde SOLO #ABRIR|<nombre de la app>. "
@@ -119,7 +119,13 @@ def _nota_idioma():
     a = pantalla.ajustes()
     nombre = pantalla.NOMBRES_IDIOMA.get(a["idioma"], "espanol")
     extra = " (pais: %s)" % a["pais"] if a["pais"] else ""
-    return "\nIDIOMA: responde siempre en %s%s. Tu palabra de activacion es \"%s\".\n" % (nombre, extra, a["palabra"])
+    nota = "\nIDIOMA: responde siempre en %s%s. Tu palabra de activacion es \"%s\".\n" % (nombre, extra, a["palabra"])
+    if a.get("tdah") == "si":
+        nota += ("TU DUENO TIENE TDAH: respuestas MUY cortas (1 a 3 frases), espanol muy sencillo, un solo paso a la vez, "
+                 "una sola pregunta al final, sin listas largas ni rodeos.\n")
+    elif a.get("tdah") == "":
+        nota += "Aun no sabes si tu dueno tiene TDAH. Si es natural, preguntale una vez; si dice que si o no, responde #TDAH|si o #TDAH|no.\n"
+    return nota
 
 
 def via_api(texto, key):
@@ -218,7 +224,7 @@ def _procesar(respuesta):
     """Si el cerebro pidio una accion de casa (#ACCION), la ejecuta y devuelve el aviso."""
     lineas = [l for l in respuesta.splitlines()
               if l.strip().startswith(("#ACCION", "#RECORDAR", "#QUITAR", "#PANTALLA",
-                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO", "#PALABRA", "#AJUSTES", "#MUSICA", "#ABRIR", "#LEER"))]
+                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO", "#PALABRA", "#AJUSTES", "#MUSICA", "#ABRIR", "#LEER", "#TDAH"))]
     if not lineas:
         return respuesta
     resultados = []
@@ -236,6 +242,8 @@ def _procesar(respuesta):
         elif l.startswith("#AJUSTES"):
             pantalla.AVISOS.append("abrir_ajustes")
             resultados.append("Abro los ajustes.")
+        elif l.startswith("#TDAH"):
+            resultados.append(pantalla.cambiar_tdah(l[len("#TDAH"):].lstrip("|: ")))
         elif l.startswith("#ABRIR"):
             resultados.append(_abrir_app(l[len("#ABRIR"):].lstrip("|: ")))
         elif l.startswith("#LEER"):
@@ -363,6 +371,12 @@ PAGINA = """<!DOCTYPE html>
 #puntos{position:absolute;bottom:1.6vh;left:0;right:0;text-align:center;font-size:3vh;color:#1d4a43}
 #puntos b{color:#35e0c0}
 #hablar{position:absolute;right:2vw;bottom:1vh;font-size:3.4vh;background:#0b1a18;color:#35e0c0;border:1px solid #1d4a43;border-radius:3vh;padding:1vh 2vw}
+#asist{position:fixed;left:0;right:0;bottom:0;z-index:55;display:none;padding:1.2vh 4vw 1.6vh;box-sizing:border-box;color:#03120f;font-family:-apple-system,Roboto,sans-serif;font-size:3.2vh;text-align:center;font-weight:500}
+#asist.on{display:block}
+#asist.escuchando{background:linear-gradient(90deg,#35e0c0,#2fa8ff);animation:pulso 1.2s infinite}
+#asist.pensando{background:linear-gradient(90deg,#ffd166,#ff9f43);animation:pulso .8s infinite}
+#asist.hablando{background:linear-gradient(90deg,#9b7bff,#2fa8ff)}
+@keyframes pulso{50%{opacity:.6}}
 #ajustes{position:fixed;inset:0;background:#05080c;display:none;z-index:60;color:#cfeee8;font-family:-apple-system,Roboto,sans-serif;overflow:auto;padding:2vh 3vw;box-sizing:border-box}
 #ajustes.on{display:block}
 #ajustes h2{margin:0 0 1vh;font-weight:300;color:#35e0c0;letter-spacing:.08em;font-size:4vh}
@@ -382,11 +396,13 @@ PAGINA = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+  <div id="asist"></div>
   <div id="ajustes"><h2>Ajustes de Nexo</h2><div class="ajg">
     <div><label>Idioma<select id="aj_idioma"></select></label></div>
     <div><label>Pa\u00eds<select id="aj_pais"></select></label></div>
     <div><label>Voz / acento<select id="aj_voz"></select></label></div>
     <div><label>Palabra para activarme<input id="aj_palabra" maxlength="20" autocomplete="off"></label></div>
+    <div><label>\u00bfTienes TDAH? (as\u00ed te hablo mejor)<select id="aj_tdah" autocomplete="off"><option value="">Elige...</option><option value="si">S\u00ed</option><option value="no">No</option><option value="nd">Prefiero no decir</option></select></label></div>
   </div><div id="ajnota"></div>
   <div class="ajb"><button id="aj_probar" type="button">&#128266; Probar voz</button><button id="aj_guardar" class="pri" type="button">Guardar</button><button id="aj_cerrar" type="button">M\u00e1s tarde</button></div></div>
   <div id="inicio"><div id="apps">
@@ -429,6 +445,15 @@ const caja = document.getElementById('texto');
 const btnEnviar = document.getElementById('enviar');
 const btnMic = document.getElementById('mic');
 
+let asistTimer = null;
+function asistente(estado, texto) {
+  const a = document.getElementById('asist'); if (!a) return;
+  clearTimeout(asistTimer);
+  if (!estado) { a.className = ''; return; }
+  a.className = 'on ' + estado;
+  a.textContent = texto || ({ escuchando: 'Te escucho\u2026', pensando: 'Pensando\u2026', hablando: '' })[estado];
+  if (estado === 'hablando') asistTimer = setTimeout(() => asistente(''), 25000);
+}
 function burbuja(texto, clase) {
   const d = document.createElement('div');
   d.className = 'msg ' + clase;
@@ -448,10 +473,11 @@ function elegirVozMac(aj) {
   const v = mismoIdioma.find(x => x.lang.split('-')[1] === pais) || mismoIdioma[0];
   return v ? v.name : '';
 }
-function hablar(texto) {
+function hablar(texto, mantenerBarra) {
   const aj = (typeof panel !== 'undefined' && panel.ajustes) || {};
   const fin = () => {
     hablando = false;
+    if (!mantenerBarra && !esperandoOrden) asistente('');
     if (esperandoOrden) procesando = false;
     if (escuchaActiva && !procesando && reiniciarEscucha) setTimeout(reiniciarEscucha, 350);
   };
@@ -491,7 +517,8 @@ async function enviar(textoForzado) {
   if (escuchaActiva) { procesando = true; try { reconocimiento.stop(); } catch (e) {} }
   caja.value = '';
   burbuja(texto, 'yo');
-  const esperando = burbuja('Nexo esta pensando\\u2026', 'pensando');
+  const esperando = burbuja('Nexo esta pensando\u2026', 'pensando');
+  asistente('pensando', 'Pensando\u2026');
   try {
     const r = await fetch('/preguntar', {
       method: 'POST',
@@ -502,6 +529,7 @@ async function enviar(textoForzado) {
     esperando.remove();
     if (data.respuesta) {
       burbuja(data.respuesta, 'nexo');
+      asistente('hablando', data.respuesta.length > 140 ? data.respuesta.slice(0, 137) + '\u2026' : data.respuesta);
       hablar(data.respuesta);
       setTimeout(() => { if (typeof traerPanel === 'function') traerPanel(); }, 400);
     } else {
@@ -615,11 +643,12 @@ function dichoDeOido(dicho) {
     const partes = dicho.match(reActivacion());
     if (!partes) return;
     const orden = (partes[1] || '').trim();
-    if (orden.length > 1) { window.despertarPantalla(20); enviar(orden); return; }
+    if (orden.length > 1) { window.despertarPantalla(20); asistente('escuchando', '\u201c' + orden + '\u201d'); enviar(orden); return; }
     esperandoOrden = true; window.despertarPantalla(60);
-    setTimeout(() => { esperandoOrden = false; }, 8000);
+    setTimeout(() => { if (esperandoOrden) { esperandoOrden = false; asistente(''); } }, 8000);
     burbuja('Nexo activado. Di tu orden.', 'nexo');
-    hablar('Te escucho.');
+    asistente('escuchando', 'Te escucho\u2026 di tu orden');
+    hablar('Te escucho.', true);
   }
 
   async function mandarAlOido(muestras, tasa) {
@@ -746,7 +775,7 @@ window.reportarLuz = function (luz) {
   else if (luz > c.umbral_dia) { oscuroDesde = 0; if (!claroDesde) claroDesde = ahora; if (ahora - claroDesde > 5000) nocheAuto = false; }
   else { oscuroDesde = 0; claroDesde = 0; }
 };
-window.despertarPantalla = function (seg) { despiertoHasta = Date.now() + (seg || 60) * 1000; ultimaActividad = Date.now(); const c = document.getElementById('caras'); if (c) c.classList.remove('on'); const ini = document.getElementById('inicio'); if (ini) ini.classList.remove('on'); decidirNoche(); };
+window.despertarPantalla = function (seg) { despiertoHasta = Date.now() + (seg || 60) * 1000; ultimaActividad = Date.now(); const c = document.getElementById('caras'); const enHome = c && c.classList.contains('on') && panel.ajustes && panel.ajustes.configurado; if (!enHome) { if (c) c.classList.remove('on'); const ini = document.getElementById('inicio'); if (ini) ini.classList.remove('on'); } decidirNoche(); };
 noche.addEventListener('click', () => window.despertarPantalla(120));
 async function traerPanel() {
   try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {}
@@ -755,7 +784,7 @@ async function traerPanel() {
   if ((panel.avisos || []).includes('buzon') && window.entrarHomeView) { window.entrarHomeView(); irACara(5); pintarCaras(); const b = (panel.buzon || [])[0]; if (b) hablar('Recibi ' + b.titulo + ' desde tu iPhone.'); }
   if ((panel.avisos || []).includes('leer')) { const b = (panel.buzon || [])[0]; if (b) hablar(b.titulo + '. ' + (b.texto || 'Sin texto.')); }
   if (!window.yaArranque && panel.ajustes && panel.ajustes.configurado) { window.yaArranque = true; if (window.entrarHomeView) window.entrarHomeView(); }
-  if (panel.ajustes && !panel.ajustes.configurado && !localStorage.getItem('nexoAjustesDespues') && window.abrirAjustes) window.abrirAjustes();
+  if (panel.ajustes && (!panel.ajustes.configurado || !panel.ajustes.tdah) && !localStorage.getItem('nexoAjustesDespues') && window.abrirAjustes) window.abrirAjustes();
   decidirNoche();
 }
 traerPanel(); setInterval(traerPanel, 20000); setInterval(decidirNoche, 1000);
@@ -904,7 +933,7 @@ function llenarVoces() {
 window.abrirAjustes = function () {
   const a = panel.ajustes || { idioma: 'es', pais: '', voz: '', palabra: 'nexo' };
   ajEl('aj_idioma').innerHTML = Object.keys(NOMBRE_IDIOMA).map(k => '<option value="' + k + '">' + NOMBRE_IDIOMA[k] + '</option>').join('');
-  ajEl('aj_idioma').value = a.idioma || 'es'; ajEl('aj_palabra').value = a.palabra || 'nexo';
+  ajEl('aj_idioma').value = a.idioma || 'es'; ajEl('aj_palabra').value = a.palabra || 'nexo'; ajEl('aj_tdah').selectedIndex = Math.max(0, ['', 'si', 'no', 'nd'].indexOf(a.tdah || ''));
   ajEl('aj_pais').innerHTML = ''; llenarPaises();
   ajEl('ajustes').classList.add('on');
 };
@@ -918,7 +947,7 @@ ajEl('aj_probar').addEventListener('click', () => {
   panel.ajustes = sv;
 });
 ajEl('aj_guardar').addEventListener('click', async () => {
-  const cuerpo = { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, palabra: ajEl('aj_palabra').value };
+  const cuerpo = { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, palabra: ajEl('aj_palabra').value, tdah: ajEl('aj_tdah').value };
   try { await fetch('/ajustes', { method: 'POST', body: JSON.stringify(cuerpo) }); } catch (e) {}
   ajEl('ajustes').classList.remove('on'); await traerPanel();
   burbuja('Listo. Me activas diciendo “' + (panel.ajustes.palabra || 'nexo') + '”.', 'nexo');
@@ -1035,7 +1064,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v23';
+const CACHE = 'nexo-v24';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
