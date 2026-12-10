@@ -332,7 +332,7 @@ def _rapido(texto):
     """Respuestas al instante (como Alexa), sin pasar por el cerebro lento. Devuelve texto o None."""
     import time as _t
     n = _norm(texto)
-    if re.search(r"\bque hora es\b|\bla hora\b", n):
+    if re.search(r"\bque (?:hora|ora|ola|la|hola)? ?es\b|\bla hora\b", n):
         h, m = int(_t.strftime("%H")), int(_t.strftime("%M"))
         h12 = h % 12
         parte = "de la madrugada" if h < 6 else "de la manana" if h < 12 else "de la tarde" if h < 19 else "de la noche"
@@ -1676,7 +1676,7 @@ class Handler(BaseHTTPRequestHandler):
             with os.fdopen(fd, "wb") as f:
                 f.write(datos)
             res = subprocess.run(
-                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ".",
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ", \u00bfqu\u00e9 hora es? Enciende la luz. Apaga la luz. Pon m\u00fasica.",
                  "-nt", "-np", "-bs", "1", "-ac", str(min(1500, max(256, int(max(0, largo - 44) / 32000 * 50) + 128)))],
                 capture_output=True, text=True, timeout=60,
             )
