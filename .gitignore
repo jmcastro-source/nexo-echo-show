@@ -16,3 +16,4 @@ __pycache__/
 fondo.txt
 dist/
 .DS_Store
+buzon.json

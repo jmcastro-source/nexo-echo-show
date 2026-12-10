@@ -99,3 +99,9 @@ MIT. Hecho con ayuda de Claude.
 - **Primer arranque:** el asistente de ajustes te pregunta idioma, país, voz/acento y la palabra para activarlo.
 - **Voces y acentos:** salen de las voces instaladas en tu Mac (`say -v ?`). Para más países: Ajustes del Sistema → Accesibilidad → Contenido hablado → Voz del sistema → Administrar voces.
 - **Música:** "Nexo, pon música de ..." controla **Apple Music** (app Música del Mac). Spotify solo si instalas su app de escritorio; por nombre no puede reproducir sin cuenta de desarrollador. La música suena en las bocinas del Mac.
+
+## Enviar desde tu iPhone al Echo
+- En el iPhone abre `https://TU-MAC:5152/enviar` (o con Tailscale), pega una **receta**, una **nota** o un **enlace de música** y toca *Enviar al Echo*.
+- El Echo salta a la cara **Enviado desde tu iPhone** y te avisa. Di "Nexo, léeme la receta" para que la lea en voz alta.
+- Enlaces de **Apple Music** o **Spotify**: se abren en el Mac y suenan en sus bocinas (el Echo 2019 no puede reproducirlos por sí solo).
+- Por voz: "Nexo, abre Safari" abre una app del Mac.

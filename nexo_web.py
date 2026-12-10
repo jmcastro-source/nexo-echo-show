@@ -4,6 +4,7 @@
 # La llave de Claude se queda SOLO aqui, en el iMac. El Echo nunca la ve.
 
 import os
+import re
 import json
 import shutil
 import subprocess
@@ -58,7 +59,9 @@ _PERSONALIDAD_BASE = (
     "PALABRA DE ACTIVACION: si pide cambiar la palabra con la que lo activa, responde SOLO #PALABRA|<palabra nueva>. "
     "Si pide abrir los ajustes (idioma, pais, voz): #AJUSTES.\n"
     "MUSICA: #MUSICA|apple|reproducir|<cancion, artista o lista> (o |spotify|). Acciones: reproducir, pausar, siguiente, anterior, volumen|<0-100>. "
-    "Si no dice el servicio, usa apple."
+    "Si no dice el servicio, usa apple.\n"
+    "CONTROL DEL IMAC: si pide abrir una app del iMac, responde SOLO #ABRIR|<nombre de la app>. "
+    "Si pide que le leas lo que envio desde el iPhone (receta o nota): #LEER."
 )
 
 # Oido de Nexo: whisper.cpp local (para aparatos sin reconocimiento de voz, como el Echo).
@@ -191,11 +194,31 @@ def _aplicar_accion(cuerpo):
     return "No entendi esa accion de la casa."
 
 
+def _abrir_app(nombre):
+    """Abre una app del Mac por voz. Solo apps instaladas en /Applications o /System/Applications."""
+    nombre = " ".join((nombre or "").replace("/", " ").replace(".app", "").split())[:40]
+    if not nombre:
+        return "No entendi que app abrir."
+    for base in ("/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"):
+        if os.path.isdir(os.path.join(base, nombre + ".app")):
+            subprocess.run(["open", "-a", nombre], timeout=15)
+            return "Listo, abri " + nombre + " en el iMac."
+    return "No encuentro la app " + nombre + " en el iMac."
+
+
+def _enviar_a_mac(url):
+    """Un enlace de musica (Apple Music / Spotify) se abre en el Mac; suena en sus bocinas."""
+    if re.match(r"^https?://(music\.apple\.com|open\.spotify\.com)/", url or ""):
+        subprocess.run(["open", url], timeout=15)
+        return True
+    return False
+
+
 def _procesar(respuesta):
     """Si el cerebro pidio una accion de casa (#ACCION), la ejecuta y devuelve el aviso."""
     lineas = [l for l in respuesta.splitlines()
               if l.strip().startswith(("#ACCION", "#RECORDAR", "#QUITAR", "#PANTALLA",
-                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO", "#PALABRA", "#AJUSTES", "#MUSICA"))]
+                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO", "#PALABRA", "#AJUSTES", "#MUSICA", "#ABRIR", "#LEER"))]
     if not lineas:
         return respuesta
     resultados = []
@@ -213,6 +236,11 @@ def _procesar(respuesta):
         elif l.startswith("#AJUSTES"):
             pantalla.AVISOS.append("abrir_ajustes")
             resultados.append("Abro los ajustes.")
+        elif l.startswith("#ABRIR"):
+            resultados.append(_abrir_app(l[len("#ABRIR"):].lstrip("|: ")))
+        elif l.startswith("#LEER"):
+            pantalla.AVISOS.append("leer")
+            resultados.append("Te leo lo ultimo que enviaste.")
         elif l.startswith("#MUSICA"):
             pm = (l[len("#MUSICA"):].lstrip("|: ").split("|") + ["", "", ""])[:3]
             resultados.append(musica.accion(pm[0], pm[1], pm[2]))
@@ -311,8 +339,8 @@ PAGINA = """<!DOCTYPE html>
   #instalar[hidden] { display: none; }
 #caras{position:fixed;inset:0;background:#05080c;display:none;z-index:40;color:#cfeee8;font-family:-apple-system,Roboto,sans-serif;overflow:hidden}
 #caras.on{display:block}
-#carril{display:flex;height:100%;width:500%;transition:transform .35s ease}
-.cara{width:20%;height:100%;box-sizing:border-box;padding:3vh 4vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+#carril{display:flex;height:100%;width:600%;transition:transform .35s ease}
+.cara{width:16.6667%;height:100%;box-sizing:border-box;padding:3vh 4vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
 .cara h2{margin:0 0 1.5vh;font-weight:300;font-size:3.6vh;color:#35e0c0;letter-spacing:.1em;text-transform:uppercase}
 #cr{font-size:26vh;line-height:1;font-weight:200}
 .lista div{font-size:5vh;margin:.8vh 0;color:#bfe9e1}
@@ -378,6 +406,7 @@ PAGINA = """<!DOCTYPE html>
     <div class="cara"><h2>Calendario</h2><div id="cc" class="lista"></div><h2 style="margin-top:3vh">Recordatorios</h2><div id="ck" class="lista"></div></div>
     <div class="cara"><h2>Casa</h2><div id="cz" class="fichas"></div></div>
     <div class="cara"><h2>Camara</h2><img id="camimg" alt=""></div>
+    <div class="cara" id="cbuzon"><h2>Enviado desde tu iPhone</h2><div id="cbz" class="lista" style="max-height:60vh;overflow:auto;text-align:left;font-size:3vh"></div></div>
   </div><div id="puntos"></div><button id="hablar" type="button">&#128172; Hablar con Nexo</button></div>
   <div id="noche"><div id="nh"></div><div id="nf"></div><div id="nw"></div></div>
   <header>
@@ -723,6 +752,8 @@ async function traerPanel() {
   try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {}
   if ((panel.avisos || []).includes('abrir_ajustes') && window.abrirAjustes) window.abrirAjustes();
   if ((panel.avisos || []).includes('homeview')) window.entrarHomeView();
+  if ((panel.avisos || []).includes('buzon') && window.entrarHomeView) { window.entrarHomeView(); irACara(5); pintarCaras(); const b = (panel.buzon || [])[0]; if (b) hablar('Recibi ' + b.titulo + ' desde tu iPhone.'); }
+  if ((panel.avisos || []).includes('leer')) { const b = (panel.buzon || [])[0]; if (b) hablar(b.titulo + '. ' + (b.texto || 'Sin texto.')); }
   if (!window.yaArranque && panel.ajustes && panel.ajustes.configurado) { window.yaArranque = true; if (window.entrarHomeView) window.entrarHomeView(); }
   if (panel.ajustes && !panel.ajustes.configurado && !localStorage.getItem('nexoAjustesDespues') && window.abrirAjustes) window.abrirAjustes();
   decidirNoche();
@@ -733,10 +764,10 @@ traerPanel(); setInterval(traerPanel, 20000); setInterval(decidirNoche, 1000);
 // ---- Caras (como un "home view"): desliza izquierda/derecha entre Reloj, Calendario, Casa y Camara ----
 const caras = document.getElementById('caras'), carril = document.getElementById('carril');
 let caraActual = 0, ultimaActividad = Date.now(), estadosCasa = {};
-const NOMBRES_CARAS = 5;
+const NOMBRES_CARAS = 6;
 function irACara(n) {
   caraActual = Math.max(0, Math.min(NOMBRES_CARAS - 1, n));
-  carril.style.transform = 'translateX(' + (-20 * caraActual) + '%)';
+  carril.style.transform = 'translateX(' + (-16.6667 * caraActual) + '%)';
   document.getElementById('puntos').innerHTML = Array.from({length: NOMBRES_CARAS}, (_, i) => i === caraActual ? '<b>&#9679;</b> ' : '&#9679; ').join('');
   const img = document.getElementById('camimg');
   if (caraActual === 4) { if (!img.getAttribute('src')) img.src = '/camara/stream'; } else img.removeAttribute('src');
@@ -754,6 +785,8 @@ function pintarCaras() {
   document.getElementById('cp').innerHTML = ev.slice(0, 1).map(e => '<div>' + esc(e.hora) + ' · ' + esc(e.titulo) + '</div>').join('');
   document.getElementById('cc').innerHTML = ev.length ? ev.slice(0, 5).map(e => '<div>' + esc(e.hora) + ' · ' + esc(e.titulo) + '</div>').join('') : '<div style="opacity:.6">Nada pronto</div>';
   document.getElementById('ck').innerHTML = rc.length ? rc.slice(0, 4).map(r => '<div>• ' + esc(r) + '</div>').join('') : '<div style="opacity:.6">Sin recordatorios</div>';
+  const bz = panel.buzon || [];
+  document.getElementById('cbz').innerHTML = bz.length ? bz.slice(0, 3).map(b => '<div style="margin-bottom:2vh"><b style="color:#35e0c0">' + esc(b.titulo) + '</b> <small>(' + esc(b.tipo) + ' ' + esc(b.hora) + ')</small><div style="white-space:pre-wrap;font-size:2.6vh">' + esc((b.texto || b.url || '').slice(0, 500)) + '</div></div>').join('') : '<div style="opacity:.6">Nada enviado. En el iPhone abre /enviar</div>';
   document.getElementById('cz').innerHTML = Object.keys(estadosCasa).map(n => '<div class="ficha' + (estadosCasa[n] ? ' si' : '') + '" data-n="' + esc(n) + '">' + esc(n) + '</div>').join('');
 }
 async function traerCasa() { try { estadosCasa = await (await fetch('/casa/estado', { cache: 'no-store' })).json(); } catch (e) {} }
@@ -1002,7 +1035,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v22';
+const CACHE = 'nexo-v23';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1305,6 +1338,29 @@ def _voz_a_wav(texto, voz):
         shutil.rmtree(tmpd, ignore_errors=True)
 
 
+PAGINA_ENVIAR = '''<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enviar al Echo</title><style>body{font-family:-apple-system,sans-serif;background:#05080c;color:#cfeee8;margin:0;padding:18px}
+h1{color:#35e0c0;font-weight:300;font-size:26px}label{display:block;margin-top:14px;font-size:17px}
+input,textarea,select{width:100%;box-sizing:border-box;font-size:18px;padding:12px;margin-top:6px;background:#0b1a18;color:#cfeee8;border:1px solid #1d4a43;border-radius:12px}
+textarea{height:200px}button{margin-top:18px;width:100%;font-size:20px;padding:14px;border:0;border-radius:14px;background:#35e0c0;color:#03120f}
+#ok{margin-top:14px;font-size:18px;color:#35e0c0}</style></head><body>
+<h1>Enviar al Echo</h1>
+<label>Qu\u00e9 env\u00edas<select id="t"><option value="receta">Receta</option><option value="musica">M\u00fasica (enlace)</option><option value="nota">Nota</option></select></label>
+<label>T\u00edtulo<input id="ti" placeholder="Arroz con pollo"></label>
+<label>Enlace (opcional)<input id="u" type="url" placeholder="https://..."></label>
+<label>Texto (pega la receta aqu\u00ed)<textarea id="x"></textarea></label>
+<button id="b">Enviar al Echo</button><div id="ok"></div>
+<script>
+const q=new URLSearchParams(location.search);
+if(q.get('url'))u.value=q.get('url');if(q.get('titulo'))ti.value=q.get('titulo');if(q.get('texto'))x.value=q.get('texto');
+if(/music\\.apple|spotify/.test(u.value))t.value='musica';
+b.onclick=async()=>{ok.textContent='Enviando...';
+ try{const r=await fetch('/enviar',{method:'POST',body:JSON.stringify({tipo:t.value,titulo:ti.value,url:u.value,texto:x.value})});
+ const j=await r.json();ok.textContent=j.ok?'Listo, ya est\u00e1 en el Echo.'+(j.mac?' La m\u00fasica suena en el Mac.':''):'No se pudo enviar.';
+ if(j.ok){ti.value=u.value=x.value='';}}catch(e){ok.textContent='No pude conectar con Nexo.';}};
+</script></body></html>'''
+
+
 class Handler(BaseHTTPRequestHandler):
     def _enviar(self, codigo, cuerpo, tipo="application/json"):
         self.send_response(codigo)
@@ -1354,6 +1410,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._enviar(200, fh.read(), "image/png" if nom.lower().endswith(".png") else "image/jpeg")
             else:
                 self._enviar(404, b"no", "text/plain")
+        elif ruta == "/enviar":
+            self._enviar(200, PAGINA_ENVIAR.encode("utf-8"), "text/html; charset=utf-8")
         elif ruta == "/voces":
             self._enviar(200, json.dumps(_voces_mac()).encode("utf-8"))
         elif ruta == "/voz":
@@ -1475,6 +1533,16 @@ class Handler(BaseHTTPRequestHandler):
                     pass
 
     def do_POST(self):
+        if self.path == "/enviar":
+            try:
+                largo = min(int(self.headers.get("Content-Length", 0)), 20000)
+                c = json.loads(self.rfile.read(largo) or b"{}")
+                it = pantalla.guardar_buzon(c.get("titulo"), c.get("texto"), c.get("url"), c.get("tipo"))
+                mac = it["tipo"] == "musica" and _enviar_a_mac(it["url"])
+                self._enviar(200, json.dumps({"ok": True, "mac": bool(mac)}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
         if self.path == "/ajustes":
             try:
                 largo = int(self.headers.get("Content-Length", 0))

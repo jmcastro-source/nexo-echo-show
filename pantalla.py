@@ -386,12 +386,40 @@ def _tomar_avisos():
     return salida
 
 
+RUTA_BUZON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buzon.json")
+
+
+def leer_buzon():
+    try:
+        with open(RUTA_BUZON, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def guardar_buzon(titulo, texto, url, tipo):
+    import re as _re, time as _t
+    url = (url or "").strip()
+    if url and not _re.match(r"^https?://", url):
+        url = ""
+    if not tipo in ("receta", "musica", "nota"):
+        tipo = "nota"
+    item = {"tipo": tipo, "titulo": (titulo or "").strip()[:80] or "Sin titulo",
+            "texto": (texto or "").strip()[:4000], "url": url[:500], "id": int(_t.time()), "hora": _t.strftime("%H:%M")}
+    lista = ([item] + leer_buzon())[:20]
+    with open(RUTA_BUZON, "w", encoding="utf-8") as f:
+        json.dump(lista, f, ensure_ascii=False)
+    AVISOS.append("buzon")
+    return item
+
+
 def datos():
     cfg = leer_config()
     return {
         "config": cfg["modo_noche"],
         "ajustes": cfg["ajustes"],
         "avisos": _tomar_avisos(),
+        "buzon": leer_buzon()[:5],
         "widgets": cfg["widgets"],
         "forzado": MODO["forzado"],
         "eventos": eventos_proximos() if any(w.get("tipo") == "calendario" for w in cfg["widgets"]) else [],
