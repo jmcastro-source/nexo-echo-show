@@ -123,3 +123,6 @@ Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a 
 
 ## Control del Mac por voz
 "Nexo, sube/baja el volumen", "volumen al 40", "silencia", "apaga la pantalla", "abre Safari", "cierra Safari", "qué apps tengo abiertas", "busca recetas de arroz", "toma una captura". Es seguro a propósito: **nunca** apaga, reinicia ni borra nada, y no cierra Finder, Claude, ChatGPT ni Ajustes del Sistema.
+
+## Doble aplauso
+Da **dos aplausos** y, si la cámara te ve (hubo movimiento en el último minuto), Nexo **enciende** las luces de esa habitación (o las **apaga** si ya estaban prendidas). En ⚙ Ajustes marca qué aparatos son de la habitación donde está el Echo. La voz no lo activa: solo golpes cortos y fuertes.

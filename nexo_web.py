@@ -313,6 +313,25 @@ def _control_mac(n):
     return None
 
 
+def _aplauso(presencia):
+    """Doble aplauso: si la camara ve a alguien, enciende (o apaga si ya estan prendidas) los aparatos de ESTA habitacion."""
+    cuarto = [x for x in pantalla.ajustes().get("cuarto", []) if casa is not None and x in casa.DISPOSITIVOS]
+    if not cuarto:
+        return {"ok": False, "info": "Elige en Ajustes cuales luces son de esta habitacion."}
+    if not presencia:
+        return {"ok": False, "info": "Oi el aplauso pero la camara no te ve, no cambio nada."}
+    estados = _estados_casa()
+    encender = not any(estados.get(n) for n in cuarto)
+    hechos = []
+    for n in cuarto:
+        ok, _ = (casa.encender(n) if encender else casa.apagar(n))
+        if ok:
+            CASA_CACHE["estados"][n] = encender
+            hechos.append(n)
+    _tlog("aplauso -> %s %s" % ("enciende" if encender else "apaga", hechos))
+    return {"ok": bool(hechos), "info": ("Luces encendidas: " if encender else "Luces apagadas: ") + ", ".join(hechos)}
+
+
 def _enviar_a_mac(url):
     """Un enlace de musica (Apple Music / Spotify) se abre en el Mac; suena en sus bocinas."""
     if re.match(r"^https?://(music\.apple\.com|open\.spotify\.com)/", url or ""):
@@ -586,6 +605,7 @@ PAGINA = """<!DOCTYPE html>
     <div><label>Voz / acento<select id="aj_voz"></select></label></div>
     <div><label>Palabra para activarme<input id="aj_palabra" maxlength="20" autocomplete="off"></label></div>
     <div><label>\u00bfTienes TDAH? (as\u00ed te hablo mejor)<select id="aj_tdah" autocomplete="off"><option value="">Elige...</option><option value="si">S\u00ed</option><option value="no">No</option><option value="nd">Prefiero no decir</option></select></label></div>
+    <div style="grid-column:1/3"><label>Luces de esta habitaci\u00f3n (aplauso doble las prende o apaga)</label><div id="aj_cuarto" style="display:flex;flex-wrap:wrap;gap:1vh 2vw;font-size:2.8vh;margin-top:.6vh"></div></div>
   </div><div id="ajnota"></div>
   <div class="ajb"><button id="aj_probar" type="button">&#128266; Probar voz</button><button id="aj_guardar" class="pri" type="button">Guardar</button><button id="aj_cerrar" type="button">M\u00e1s tarde</button></div></div>
   <div id="inicio"><div id="apps">
@@ -865,6 +885,34 @@ function dichoDeOido(dicho) {
     if (quedaVoz) mandarAlOido(todo, tasa);
   }
 
+  let ultAplauso = 0, candAplauso = null, rmsAnterior = 0.01, aplausoBloqueo = 0;
+  function detectarAplauso(datos, ms) {
+    let pico = 0, e = 0;
+    for (let i = 0; i < datos.length; i++) { const a = Math.abs(datos[i]); if (a > pico) pico = a; e += datos[i] * datos[i]; }
+    const rms = Math.sqrt(e / datos.length), previo = rmsAnterior;
+    rmsAnterior = rms;
+    if (!escuchaActiva || hablando || Date.now() < aplausoBloqueo) { candAplauso = null; return; }
+    if (candAplauso) {                       // un aplauso empieza fuerte y se apaga rapido; la voz se sostiene
+      const ok = rms < candAplauso.rms * 0.5, t = candAplauso.t; candAplauso = null;
+      if (ok) {
+        const dt = t - ultAplauso;
+        if (dt > 150 && dt < 1400) { ultAplauso = 0; aplausoBloqueo = Date.now() + 4000; hacerAplauso(); }
+        else ultAplauso = t;
+      }
+      return;
+    }
+    if (pico > 0.25 && rms > 5 * Math.max(previo, 0.005)) candAplauso = { rms, t: Date.now() };
+  }
+  async function hacerAplauso() {
+    const presencia = Date.now() - (window.ultimoMovimiento || 0) < 60000;
+    asistente('escuchando', 'Aplauso doble\u2026');
+    try {
+      const r = await (await fetch('/aplauso', { method: 'POST', body: JSON.stringify({ presencia }) })).json();
+      asistente('hablando', r.info || '');
+      if (typeof traerCasa === 'function') { await traerCasa(); if (typeof pintarCaras === 'function') pintarCaras(); }
+    } catch (e) { asistente('hablando', 'No pude con las luces.'); }
+    setTimeout(() => asistente(''), 3500);
+  }
   async function iniciarOido() {
     try {
       if (!flujo) {
@@ -874,6 +922,7 @@ function dichoDeOido(dicho) {
         nodo = ctxAudio.createScriptProcessor(4096, 1, 1);
         nodo.onaudioprocess = ev => {
           const datos = ev.inputBuffer.getChannelData(0), ms = datos.length / ctxAudio.sampleRate * 1000;
+          detectarAplauso(datos, ms);
           if (!escuchaActiva || procesando || hablando || transcribiendo) {
             trozos = []; hayVoz = false; silencioMs = 0; vozMs = 0; return;
           }
@@ -1118,7 +1167,11 @@ function llenarVoces() {
 window.abrirAjustes = function () {
   const a = panel.ajustes || { idioma: 'es', pais: '', voz: '', palabra: 'nexo' };
   ajEl('aj_idioma').innerHTML = Object.keys(NOMBRE_IDIOMA).map(k => '<option value="' + k + '">' + NOMBRE_IDIOMA[k] + '</option>').join('');
-  ajEl('aj_idioma').value = a.idioma || 'es'; ajEl('aj_palabra').value = a.palabra || 'nexo'; ajEl('aj_tdah').selectedIndex = Math.max(0, ['', 'si', 'no', 'nd'].indexOf(a.tdah || ''));
+  ajEl('aj_idioma').value = a.idioma || 'es'; ajEl('aj_palabra').value = a.palabra || 'nexo'; fetch('/casa/estado').then(r => r.json()).then(es => {
+    const mias = a.cuarto || [];
+    ajEl('aj_cuarto').innerHTML = Object.keys(es).map(n => '<label style="display:flex;align-items:center;gap:.8vw;margin:0"><input type="checkbox" style="width:auto;margin:0" value="' + esc(n) + '"' + (mias.includes(n) ? ' checked' : '') + '> ' + esc(n) + '</label>').join('') || '<span style="opacity:.6">No hay aparatos conectados.</span>';
+  }).catch(() => {});
+  ajEl('aj_tdah').selectedIndex = Math.max(0, ['', 'si', 'no', 'nd'].indexOf(a.tdah || ''));
   ajEl('aj_pais').innerHTML = ''; llenarPaises();
   ajEl('ajustes').classList.add('on');
 };
@@ -1132,7 +1185,7 @@ ajEl('aj_probar').addEventListener('click', () => {
   panel.ajustes = sv;
 });
 ajEl('aj_guardar').addEventListener('click', async () => {
-  const cuerpo = { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, palabra: ajEl('aj_palabra').value, tdah: ajEl('aj_tdah').value };
+  const cuerpo = { idioma: ajEl('aj_idioma').value, pais: ajEl('aj_pais').value, voz: ajEl('aj_voz').value, palabra: ajEl('aj_palabra').value, tdah: ajEl('aj_tdah').value, cuarto: Array.from(document.querySelectorAll('#aj_cuarto input:checked')).map(x => x.value) };
   try { await fetch('/ajustes', { method: 'POST', body: JSON.stringify(cuerpo) }); } catch (e) {}
   ajEl('ajustes').classList.remove('on'); await traerPanel();
   burbuja('Listo. Me activas diciendo “' + (panel.ajustes.palabra || 'nexo') + '”.', 'nexo');
@@ -1249,7 +1302,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v26';
+const CACHE = 'nexo-v27';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1792,6 +1845,14 @@ class Handler(BaseHTTPRequestHandler):
                 with open(RUTA_FONDO, "w", encoding="utf-8") as f:
                     f.write(nom)
                 self._enviar(200, json.dumps({"ok": True, "quitado": not nom}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path == "/aplauso":
+            try:
+                largo = int(self.headers.get("Content-Length", 0))
+                c = json.loads(self.rfile.read(largo) or b"{}")
+                self._enviar(200, json.dumps(_aplauso(bool(c.get("presencia")))).encode("utf-8"))
             except Exception as e:
                 self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
             return

@@ -19,7 +19,7 @@ RUTA_RECORD = os.path.join(AQUI, "recordatorios.json")
 
 CONFIG_BASE = {
     "modo_noche": {"automatico": True, "umbral_noche": 30, "umbral_dia": 50, "segundos_para_noche": 20},
-    "ajustes": {"configurado": False, "idioma": "es", "pais": "", "voz": "", "palabra": "nexo", "tdah": ""},
+    "ajustes": {"configurado": False, "idioma": "es", "pais": "", "voz": "", "palabra": "nexo", "tdah": "", "cuarto": []},
     "widgets": [
         {"tipo": "hora"},
         {"tipo": "fecha"},
@@ -78,6 +78,8 @@ def guardar_ajustes(nuevos):
         a["idioma"] = nuevos["idioma"]
     if isinstance(nuevos.get("pais"), str) and re.fullmatch(r"[A-Za-z]{0,3}", nuevos["pais"]):
         a["pais"] = nuevos["pais"].upper()
+    if isinstance(nuevos.get("cuarto"), list):
+        a["cuarto"] = [str(x)[:40] for x in nuevos["cuarto"]][:12]
     if nuevos.get("tdah") in ("si", "no", "nd"):
         a["tdah"] = nuevos["tdah"]
     if isinstance(nuevos.get("voz"), str):
