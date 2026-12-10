@@ -4,6 +4,7 @@
 # La llave de Claude se queda SOLO aqui, en el iMac. El Echo nunca la ve.
 
 import os
+import time
 import re
 import json
 import shutil
@@ -154,6 +155,42 @@ def via_api(texto, key):
     return texto_resp
 
 
+def _es_limite(t):
+    return bool(re.search(r"limit|l[i\u00ed]mite|usage|quota|rate.?limit|too many|credit|reset", (t or "")[:400], re.I)) and len((t or "")) < 400
+
+
+CODEX_BIN = next((x for x in (leer_valor("CODEX_RUTA"), shutil.which("codex"),
+                               "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex") if x and os.path.isfile(x)), None)
+_bloqueo = {"claude_hasta": 0.0}
+
+
+def via_chatgpt(texto):
+    """Plan B: ChatGPT (con la sesion de la app ChatGPT/Codex del usuario). Solo lectura, sin tocar archivos."""
+    if not CODEX_BIN:
+        raise RuntimeError("no hay ChatGPT/Codex instalado en el Mac")
+    historial.append({"role": "user", "content": texto})
+    partes = [PERSONALIDAD + _nota_idioma(), "", "Conversacion hasta ahora:"]
+    for m in historial[-12:]:
+        partes.append(("Tu: " if m["role"] == "user" else "Nexo: ") + m["content"])
+    partes.append("Nexo:")
+    salida_f = os.path.join(tempfile.gettempdir(), "nexo-codex-%d.txt" % os.getpid())
+    try:
+        res = subprocess.run([CODEX_BIN, "exec", "-s", "read-only", "--skip-git-repo-check", "--ephemeral",
+                              "--color", "never", "-o", salida_f, "\n".join(partes)],
+                             capture_output=True, text=True, timeout=120, cwd=tempfile.gettempdir())
+        salida = open(salida_f, encoding="utf-8").read().strip() if os.path.exists(salida_f) else ""
+    finally:
+        try:
+            os.remove(salida_f)
+        except OSError:
+            pass
+    if not salida:
+        historial.pop()
+        raise RuntimeError((res.stderr or "ChatGPT no respondio").strip()[-300:])
+    historial.append({"role": "assistant", "content": salida})
+    return salida
+
+
 def via_cli(texto):
     """Camino gratis: usa el 'claude' instalado (la suscripcion del usuario)."""
     historial.append({"role": "user", "content": texto})
@@ -174,8 +211,9 @@ def via_cli(texto):
         capture_output=True, text=True, timeout=120, env=entorno,
     )
     salida = (res.stdout or "").strip()
-    if not salida:
-        raise RuntimeError((res.stderr or "el claude no respondio").strip()[:300])
+    if not salida or res.returncode != 0 or _es_limite(salida):
+        historial.pop()
+        raise RuntimeError(("limite: " if _es_limite(salida + (res.stderr or "")) else "") + (res.stderr or salida or "el claude no respondio").strip()[:300])
     historial.append({"role": "assistant", "content": salida})
     return salida
 
@@ -332,20 +370,39 @@ def _rapido(texto):
     return None
 
 
+def _tlog(m):
+    try:
+        with open(os.path.join(AQUI, "tiempos.log"), "a") as f:
+            f.write(time.strftime("%H:%M:%S ") + m + "\n")
+    except OSError:
+        pass
+
+
 def preguntar_a_nexo(texto):
     """Elige el cerebro: si hay llave de API la usa; si no, el 'claude' gratis."""
     global ULTIMO_TEXTO
     ULTIMO_TEXTO = texto
+    _t1 = time.time()
     rapida = _rapido(texto)
+    if rapida:
+        _tlog("rapido %.2fs %r" % (time.time() - _t1, texto))
     if rapida:
         historial.append({"role": "user", "content": texto})
         historial.append({"role": "assistant", "content": rapida})
         return rapida
     key = leer_valor("CLAUDE_KEY")
-    if key and key != "PEGA_AQUI":
-        respuesta = via_api(texto, key)
-    else:
-        respuesta = via_cli(texto)
+    respuesta = None
+    if time.time() >= _bloqueo["claude_hasta"]:
+        try:
+            respuesta = via_api(texto, key) if (key and key != "PEGA_AQUI") else via_cli(texto)
+            _tlog("cerebro claude %.1fs" % (time.time() - _t1))
+        except Exception as e:
+            if "limite" in str(e).lower() or _es_limite(str(e)):
+                _bloqueo["claude_hasta"] = time.time() + 900   # 15 min usando ChatGPT, luego reintenta Claude
+            _tlog("claude fallo (%s) -> ChatGPT" % str(e)[:80])
+    if respuesta is None:
+        respuesta = via_chatgpt(texto)
+        _tlog("cerebro chatgpt %.1fs" % (time.time() - _t1))
     return _procesar(respuesta)
 
 
@@ -576,12 +633,14 @@ async function enviar(textoForzado) {
   burbuja(texto, 'yo');
   const esperando = burbuja('Nexo esta pensando\u2026', 'pensando');
   asistente('pensando', 'Pensando\u2026');
+  const aviso = setTimeout(() => { if (!hablando) hablar('Un momento.', true); }, 2500);
   try {
     const r = await fetch('/preguntar', {
       method: 'POST',
       headers: {'content-type': 'application/json'},
       body: JSON.stringify({texto})
     });
+    clearTimeout(aviso);
     const data = await r.json();
     esperando.remove();
     if (data.respuesta) {
@@ -1121,7 +1180,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v25';
+const CACHE = 'nexo-v26';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1608,7 +1667,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._enviar(200, json.dumps({"texto": ""}).encode("utf-8"))
                 return
             _cola["n"] += 1
+        _t0 = time.time()
         _whisper_sem.acquire()
+        _tlog("oir espero %.1fs en cola" % (time.time() - _t0))
         ruta = None
         try:
             fd, ruta = tempfile.mkstemp(suffix=".wav", dir=AQUI)
@@ -1620,6 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
                 capture_output=True, text=True, timeout=60,
             )
             texto = limpiar_texto_oido(res.stdout or "")
+            _tlog("oir %.1fs audio=%.1fs -> %r" % (time.time() - _t0, max(0, largo - 44) / 32000, texto))
             self._enviar(200, json.dumps({"texto": texto}).encode("utf-8"))
         except Exception as e:
             self._enviar(200, json.dumps({"error": str(e)}).encode("utf-8"))

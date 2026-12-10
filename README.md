@@ -112,3 +112,6 @@ MIT. Hecho con ayuda de Claude.
 
 ## Respuestas rápidas (como Alexa)
 Hora, fecha, luces, pausar/siguiente música y "abre ..." se responden **al instante** sin pasar por el cerebro; lo demás usa el modelo rápido (Haiku). El oído (whisper) usa búsqueda voraz y contexto corto: ~1 s por frase.
+
+## Dos cerebros: Claude y ChatGPT
+Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a su **límite** o falla, pasa solo a **ChatGPT** (con la sesión de la app ChatGPT/Codex del Mac, en modo solo lectura) durante 15 minutos y luego reintenta Claude. Si tu `codex` está en otra ruta, pon `CODEX_RUTA=...` en `llaves.txt`.
