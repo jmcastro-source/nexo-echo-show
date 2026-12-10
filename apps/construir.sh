@@ -43,14 +43,14 @@ codesign --force --deep -s - "$MAC"
 
 # ---------- Mac: Nexo Cerebro.app (arranca el servidor) ----------
 CER="$SAL/Nexo Cerebro.app"; mkdir -p "$CER/Contents/MacOS" "$CER/Contents/Resources/nexo"
-cp "$RAIZ"/nexo_web.py "$RAIZ"/casa.py "$RAIZ"/pantalla.py "$RAIZ"/mensajes.py "$RAIZ"/icono-*.png "$RAIZ"/dispositivos.ejemplo.json "$RAIZ"/llaves.ejemplo.txt "$CER/Contents/Resources/nexo/"
+cp "$RAIZ"/nexo_web.py "$RAIZ"/casa.py "$RAIZ"/pantalla.py "$RAIZ"/mensajes.py "$RAIZ"/musica.py "$RAIZ"/icono-*.png "$RAIZ"/dispositivos.ejemplo.json "$RAIZ"/llaves.ejemplo.txt "$CER/Contents/Resources/nexo/"
 cat > "$CER/Contents/MacOS/NexoCerebro" <<'L'
 #!/bin/bash
 # Copia Nexo a ~/Library/Application Support/Nexo (ahi viven tus llaves y datos) y lo arranca.
 AQUI="$(cd "$(dirname "$0")/../Resources/nexo" && pwd)"
 DATOS="$HOME/Library/Application Support/Nexo"
 mkdir -p "$DATOS"
-for f in nexo_web.py casa.py pantalla.py mensajes.py; do cp -f "$AQUI/$f" "$DATOS/$f"; done
+for f in nexo_web.py casa.py pantalla.py mensajes.py musica.py; do cp -f "$AQUI/$f" "$DATOS/$f"; done
 cp -n "$AQUI"/icono-*.png "$DATOS/" 2>/dev/null
 [ -f "$DATOS/llaves.txt" ] || cp "$AQUI/llaves.ejemplo.txt" "$DATOS/llaves.txt"
 [ -f "$DATOS/dispositivos.ejemplo.json" ] || cp "$AQUI/dispositivos.ejemplo.json" "$DATOS/"
