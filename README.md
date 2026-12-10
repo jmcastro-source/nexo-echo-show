@@ -10,6 +10,15 @@ voz con la palabra **"Nexo"**, control de luces, **modo noche**, calendario, rec
 > Probado en: Echo Show 5 (1.ª gen) + LineageOS 18.1, y una Mac Intel con macOS 26.
 > Los reconocimientos de voz y fotos dependen de macOS (Fotos, Calendario, Recordatorios, Mensajes).
 
+## ¿Con qué aparato funciona?
+**Solo con el Echo Show 5 de primera generación (2019)**, con **LineageOS 18.1 (Android 11)** instalado.
+No está probado ni pensado para la 2.ª generación (2021) ni para otros Echo (Show 8, Show 10, etc.).
+Para que te funcione igual que a mí, usa el mismo software: LineageOS 18.1 en un Echo Show 5 de 2019.
+
+## Dos formas de usarlo
+1. **Con las apps ya listas** (sección *Releases*): `Nexo Cerebro.app` (corre el cerebro en tu Mac), `Nexo.app` (ventana de Nexo en Mac) y `Nexo.ipa` (iPhone/iPad, hay que firmarlo con tu Apple ID). Tú decides en qué Mac correr el cerebro.
+2. **Paso por paso**, sin apps: sigue la guía de abajo.
+
 ## Qué hace
 | Función | Cómo |
 |---|---|
@@ -77,3 +86,10 @@ editar `/system/etc/hosts` se hace desde TWRP (monta `/system` con permiso de es
 
 ## Licencia
 MIT. Hecho con ayuda de Claude.
+
+## Construir las apps tú mismo
+```bash
+./apps/construir.sh      # necesita Xcode; crea la carpeta dist/ con Nexo.app, Nexo Cerebro.app y Nexo.ipa
+```
+- `Nexo.app` es universal (Intel y Apple Silicon), macOS 11 o más nuevo. Está firmada "ad hoc": la primera vez, clic derecho → Abrir.
+- `Nexo.ipa` (iOS 14+) **no está firmada**: instálala con tu Apple ID usando AltStore, Sideloadly o Xcode (con cuenta gratis dura 7 días). La App Store y el Apple Watch requieren una cuenta de desarrollador de Apple de pago.

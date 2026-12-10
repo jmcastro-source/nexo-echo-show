@@ -14,3 +14,4 @@ whisper-src/
 nexo.log
 __pycache__/
 fondo.txt
+dist/
