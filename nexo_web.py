@@ -81,7 +81,8 @@ def _buscar_whisper():
     modelo = ""
     mdir = os.path.join(base, "models")
     if os.path.isdir(mdir):
-        for n in sorted(os.listdir(mdir)):
+        # el mas preciso que haya: small > base > el resto
+        for n in sorted(os.listdir(mdir), key=lambda x: (0 if 'small' in x else 1 if 'base' in x else 2, x)):
             if n.startswith("ggml-") and n.endswith(".bin"):
                 modelo = os.path.join(mdir, n)
                 break
@@ -1679,7 +1680,7 @@ class Handler(BaseHTTPRequestHandler):
             with os.fdopen(fd, "wb") as f:
                 f.write(datos)
             res = subprocess.run(
-                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "1", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ", \u00bfqu\u00e9 hora es? Enciende la luz. Apaga la luz. Pon mi m\u00fasica favorita. Pon mi playlist. Pausa la m\u00fasica.",
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "2", "-l", pantalla.IDIOMAS_WHISPER.get(pantalla.ajustes()["idioma"], "es"), "--prompt", pantalla.ajustes()["palabra"].capitalize() + ", \u00bfqu\u00e9 hora es? Enciende la luz. Apaga la luz. Pon mi m\u00fasica favorita. Pon mi playlist. Pausa la m\u00fasica.",
                  "-nt", "-np", "-bs", "1", "-ac", str(min(1500, max(256, int(max(0, largo - 44) / 32000 * 50) + 128)))],
                 capture_output=True, text=True, timeout=60,
             )

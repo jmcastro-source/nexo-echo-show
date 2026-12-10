@@ -118,3 +118,5 @@ Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a 
 
 ## Tus listas de Apple Music
 "Nexo, pon mi playlist de música favorita" / "pon mi lista Ema" / "pon estrella": busca entre tus listas (sin importar acentos ni mayúsculas, salta las vacías) y si no hay lista, busca la canción en tu biblioteca. Suena en el Mac.
+
+**Más precisión:** si pones `ggml-small.bin` en `whisper/models/` Nexo lo usa solo (entiende mejor el español, ~2 s por frase). Bájalo de https://huggingface.co/ggerganov/whisper.cpp
