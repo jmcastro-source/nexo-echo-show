@@ -1,0 +1,16 @@
+llaves.txt
+dispositivos.json
+recordatorios.json
+pantalla.json
+nexo-*.pem
+*.pem
+*.key
+capturas/
+fotos/
+.cache-fotos/
+whisper/
+whisper-src/
+*.wav
+nexo.log
+__pycache__/
+fondo.txt

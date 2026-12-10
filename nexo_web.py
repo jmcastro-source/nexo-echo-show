@@ -1,0 +1,1417 @@
+#!/usr/bin/env python3
+# ===== NEXO WEB - el cerebro con cara y voz =====
+# Lo arranca el iMac. El Echo (u otro aparato) abre la pagina en el navegador.
+# La llave de Claude se queda SOLO aqui, en el iMac. El Echo nunca la ve.
+
+import os
+import json
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import pantalla
+import mensajes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import casa  # control de los aparatos Kasa de la casa
+except Exception:
+    casa = None
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+PUERTO = 5151
+PUERTO_HTTPS = 5152
+MODELO = "claude-sonnet-5-5"   # cerebro: rapido y economico. Se puede cambiar.
+
+# El 'claude' ya instalado en el iMac: Nexo piensa con la suscripcion del usuario,
+# sin llave ni costo extra. Si se pone una CLAUDE_KEY en llaves.txt, se usa la API.
+CLAUDE_BIN = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
+
+_PERSONALIDAD_BASE = (
+    "Eres Nexo, el asistente personal de @@NOMBRE@@. "
+    "Hablas en espanol sencillo, claro y con calma, como una mano derecha de confianza. "
+    "Respuestas breves y utiles (1 a 4 frases), sin tecnicismos salvo que te los pidan. "
+    "Si no sabes algo, lo dices con honestidad.\n\n"
+    "CONTROLAS ESTOS APARATOS DE LA CASA (luces, abanicos, enchufes):\n"
+    "@@LISTA@@\n\n"
+    "Cuando @@NOMBRE@@ quiera ENCENDER, APAGAR o REGULAR EL BRILLO de un aparato, "
+    "responde UNICAMENTE con una linea asi, sin ninguna otra palabra:\n"
+    "#ACCION|encender|<nombre exacto de la lista>\n"
+    "#ACCION|apagar|<nombre exacto de la lista>\n"
+    "#ACCION|brillo|<nombre exacto de la lista>|<numero 1-100>\n"
+    "Usa el nombre EXACTO de la lista. Si pide varias cosas, pon una linea #ACCION por cada una. "
+    "Si menciona un aparato que no esta en la lista, dilo con palabras normales. "
+    "Para cualquier otra cosa (conversar, preguntas), responde normal, SIN #ACCION.\n\n"
+    "RECORDATORIOS Y PANTALLA DEL ECHO: si @@NOMBRE@@ pide que le recuerdes algo, responde SOLO "
+    "#RECORDAR|<texto corto>. Si pide quitar un recordatorio: #QUITAR|<palabra clave>. "
+    "Si pide modo noche o apagar la pantalla: #PANTALLA|noche; modo dia o encender pantalla: #PANTALLA|dia; "
+    "que la pantalla decida sola segun la luz: #PANTALLA|auto. Una linea por cada pedido, sin mas palabras.\n\n"
+    "IMESSAGE: si @@NOMBRE@@ pide mandar un mensaje a alguien, responde SOLO "
+    "#MENSAJE|<nombre del contacto>|<texto del mensaje en primera persona de @@NOMBRE@@>. "
+    "FACETIME: si pide llamar a alguien por FaceTime responde SOLO #LLAMAR|<nombre del contacto>|video "
+    "(o |audio si pide solo voz). Tambien se confirma con #ENVIAR_SI igual que los mensajes. "
+    "La llamada se hace en el iMac, no en el Echo; dilo si te lo preguntan. "
+    "El sistema le preguntara si lo envia. Cuando el conteste que si (despues de esa pregunta) responde SOLO "
+    "#ENVIAR_SI. Si contesta que no o cambia de idea, responde SOLO #ENVIAR_NO. "
+    "NUNCA escribas #ENVIAR_SI por tu cuenta ni sin que el haya dicho que si."
+)
+
+# Oido de Nexo: whisper.cpp local (para aparatos sin reconocimiento de voz, como el Echo).
+# Se busca en la carpeta whisper/ junto a este archivo. Si no esta, /oir avisa con un error.
+def _buscar_whisper():
+    base = os.path.join(AQUI, "whisper")
+    binario = ""
+    for nombre in ("whisper-cli", "main"):
+        for sub in ("", "build/bin"):
+            ruta = os.path.join(base, sub, nombre)
+            if os.path.isfile(ruta) and os.access(ruta, os.X_OK):
+                binario = ruta
+                break
+        if binario:
+            break
+    modelo = ""
+    mdir = os.path.join(base, "models")
+    if os.path.isdir(mdir):
+        for n in sorted(os.listdir(mdir)):
+            if n.startswith("ggml-") and n.endswith(".bin"):
+                modelo = os.path.join(mdir, n)
+                break
+    return binario, modelo
+
+WHISPER_BIN, WHISPER_MODELO = _buscar_whisper()
+
+# Memoria corta de la conversacion (se borra al apagar el iMac).
+historial = []
+
+
+def leer_valor(nombre):
+    """Lee un valor de llaves.txt sin que nadie mas lo vea."""
+    ruta = os.path.join(AQUI, "llaves.txt")
+    try:
+        with open(ruta, "r") as f:
+            for linea in f:
+                linea = linea.strip()
+                if linea.startswith("#") or "=" not in linea:
+                    continue
+                n, v = linea.split("=", 1)
+                if n.strip() == nombre:
+                    return v.strip().strip('"')
+    except FileNotFoundError:
+        pass
+    return ""
+
+
+NOMBRE = leer_valor("NOMBRE") or "tu dueno"
+_aparatos = "\n".join("- " + n for n in (casa.DISPOSITIVOS if casa else {}))
+PERSONALIDAD = (_PERSONALIDAD_BASE.replace("@@NOMBRE@@", NOMBRE)
+                .replace("@@LISTA@@", _aparatos or "- (ninguno configurado todavia)"))
+
+
+def via_api(texto, key):
+    """Camino con llave de API (de pago). Solo si hay CLAUDE_KEY en llaves.txt."""
+    historial.append({"role": "user", "content": texto})
+    mensajes = historial[-20:]
+    datos = json.dumps({
+        "model": MODELO,
+        "max_tokens": 1024,
+        "system": PERSONALIDAD,
+        "messages": mensajes,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages",
+        data=datos,
+        headers={
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        respuesta = json.loads(r.read())
+    texto_resp = respuesta["content"][0]["text"]
+    historial.append({"role": "assistant", "content": texto_resp})
+    return texto_resp
+
+
+def via_cli(texto):
+    """Camino gratis: usa el 'claude' instalado (la suscripcion del usuario)."""
+    historial.append({"role": "user", "content": texto})
+    partes = [PERSONALIDAD, "", "Conversacion hasta ahora:"]
+    for m in historial[-16:]:
+        quien = "Tu" if m["role"] == "user" else "Nexo"
+        partes.append(quien + ": " + m["content"])
+    partes.append("Nexo:")
+    prompt = "\n".join(partes)
+    # El token gratis (de 'claude setup-token') va por variable de entorno,
+    # solo para este proceso. Nunca sale del iMac.
+    entorno = os.environ.copy()
+    token = leer_valor("CLAUDE_TOKEN")
+    if token and token != "PEGA_AQUI":
+        entorno["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    res = subprocess.run(
+        [CLAUDE_BIN, "-p", prompt, "--model", "sonnet"],
+        capture_output=True, text=True, timeout=120, env=entorno,
+    )
+    salida = (res.stdout or "").strip()
+    if not salida:
+        raise RuntimeError((res.stderr or "el claude no respondio").strip()[:300])
+    historial.append({"role": "assistant", "content": salida})
+    return salida
+
+
+def _aplicar_accion(cuerpo):
+    """Ejecuta una accion de casa. cuerpo: 'encender|Sala' o 'brillo|Sala|30'."""
+    if casa is None:
+        return "El control de la casa no esta disponible ahora mismo."
+    partes = [p.strip() for p in cuerpo.split("|")]
+    accion = partes[0].lower() if partes else ""
+    nombre = partes[1] if len(partes) > 1 else ""
+    if accion.startswith("encend"):
+        ok, info = casa.encender(nombre)
+        return ("Listo, encendi %s." % info) if ok else info
+    if accion.startswith("apag"):
+        ok, info = casa.apagar(nombre)
+        return ("Listo, apague %s." % info) if ok else info
+    if accion.startswith("brillo"):
+        val = partes[2] if len(partes) > 2 else "50"
+        ok, info = casa.brillo(nombre, val)
+        return ("Listo, deje %s." % info) if ok else info
+    return "No entendi esa accion de la casa."
+
+
+def _procesar(respuesta):
+    """Si el cerebro pidio una accion de casa (#ACCION), la ejecuta y devuelve el aviso."""
+    lineas = [l for l in respuesta.splitlines()
+              if l.strip().startswith(("#ACCION", "#RECORDAR", "#QUITAR", "#PANTALLA",
+                                       "#MENSAJE", "#LLAMAR", "#ENVIAR_SI", "#ENVIAR_NO"))]
+    if not lineas:
+        return respuesta
+    resultados = []
+    for l in lineas:
+        l = l.strip()
+        if l.startswith("#RECORDAR"):
+            resultados.append(pantalla.agregar_recordatorio(l[len("#RECORDAR"):].lstrip("|: ")))
+        elif l.startswith("#QUITAR"):
+            resultados.append(pantalla.quitar_recordatorio(l[len("#QUITAR"):].lstrip("|: ")))
+        elif l.startswith("#MENSAJE"):
+            partes = l[len("#MENSAJE"):].lstrip("|: ").split("|", 1)
+            resultados.append(mensajes.preparar(partes[0], partes[1] if len(partes) > 1 else ""))
+        elif l.startswith("#LLAMAR"):
+            partes = l[len("#LLAMAR"):].lstrip("|: ").split("|", 1)
+            resultados.append(mensajes.preparar_llamada(
+                partes[0], not (len(partes) > 1 and "audio" in partes[1].lower())))
+        elif l.startswith("#ENVIAR_SI"):
+            # Seguro extra: solo se envia si lo ULTIMO que dijo @@NOMBRE@@ fue un "si".
+            resultados.append(mensajes.enviar_pendiente() if _dijo_si(ULTIMO_TEXTO)
+                              else "No envie nada: falta que me digas que si.")
+        elif l.startswith("#ENVIAR_NO"):
+            resultados.append(mensajes.cancelar())
+        elif l.startswith("#PANTALLA"):
+            resultados.append(pantalla.cambiar_modo(l[len("#PANTALLA"):].lstrip("|: ")))
+        else:
+            cuerpo = l[len("#ACCION"):].lstrip("|: ").strip()
+            resultados.append(_aplicar_accion(cuerpo))
+    return "\n".join(resultados)
+
+
+ULTIMO_TEXTO = ""
+
+
+def _dijo_si(t):
+    import re
+    if re.search(r"\bno\b", t.lower()):
+        return False
+    return bool(re.match(r"^\W*(si|sí|claro|dale|ok|okay|enviar?lo|manda(lo)?|envia(lo)?|adelante|por favor)\b", t.strip().lower()))
+
+
+def preguntar_a_nexo(texto):
+    """Elige el cerebro: si hay llave de API la usa; si no, el 'claude' gratis."""
+    global ULTIMO_TEXTO
+    ULTIMO_TEXTO = texto
+    key = leer_valor("CLAUDE_KEY")
+    if key and key != "PEGA_AQUI":
+        respuesta = via_api(texto, key)
+    else:
+        respuesta = via_cli(texto)
+    return _procesar(respuesta)
+
+
+PAGINA = """<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nexo</title>
+<meta name="description" content="Nexo, tu asistente personal.">
+<meta name="theme-color" content="#05060a">
+<!-- App instalable (PWA): funciona en iPhone, iPad, Mac, iMac, Quest y Android -->
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Nexo">
+<link rel="apple-touch-icon" href="/icono-180.png">
+<link rel="apple-touch-icon" sizes="167x167" href="/icono-167.png">
+<link rel="apple-touch-icon" sizes="152x152" href="/icono-152.png">
+<link rel="apple-touch-icon" sizes="120x120" href="/icono-120.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icono-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="/icono-512.png">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #05060a; color: #e8ecf4;
+    font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 10px;
+    padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+    border-bottom: 1px solid #141a2a; }
+  .punto { width: 12px; height: 12px; border-radius: 50%; background: #35e0c0;
+    box-shadow: 0 0 10px #35e0c0, 0 0 22px #35e0c0; animation: lat 2.6s ease-in-out infinite; }
+  @keyframes lat { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
+  h1 { font-size: 18px; margin: 0; letter-spacing: 3px; font-weight: 600; }
+  h1 small { display:block; font-size:10px; letter-spacing:1px; color:#5f6b85; font-weight:400; }
+  #chat { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex;
+    flex-direction: column; gap: 10px; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 16px;
+    line-height: 1.35; white-space: pre-wrap; word-wrap: break-word; }
+  .yo { align-self: flex-end; background: #1b2740; border-bottom-right-radius: 4px; }
+  .nexo { align-self: flex-start; background: #0e2a26; border: 1px solid #1d4d45;
+    border-bottom-left-radius: 4px; }
+  .pensando { align-self: flex-start; color: #6b7794; font-style: italic; font-size: 15px; }
+  footer { display: flex; gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid #141a2a; background: #080a12; }
+  #texto { flex: 1; border: none; border-radius: 22px; padding: 12px 16px; font-size: 16px;
+    background: #141a2a; color: #e8ecf4; outline: none; }
+  button { border: none; border-radius: 22px; padding: 0 18px; font-size: 18px; cursor: pointer;
+    background: #1f6; color: #042; font-weight: 700; }
+  #mic { background: #22304e; color: #cfe; min-width: 54px; }
+  #mic.oyendo { background: #e0356b; color: #fff; animation: lat 1s infinite; }
+  #instalar { margin-left: auto; background: #14251f; color: #bfffea; border: 1px solid #28614f;
+    min-height: 38px; padding: 0 12px; font-size: 13px; }
+  #instalar[hidden] { display: none; }
+#caras{position:fixed;inset:0;background:#05080c;display:none;z-index:40;color:#cfeee8;font-family:-apple-system,Roboto,sans-serif;overflow:hidden}
+#caras.on{display:block}
+#carril{display:flex;height:100%;width:500%;transition:transform .35s ease}
+.cara{width:20%;height:100%;box-sizing:border-box;padding:3vh 4vw;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.cara h2{margin:0 0 1.5vh;font-weight:300;font-size:3.6vh;color:#35e0c0;letter-spacing:.1em;text-transform:uppercase}
+#cr{font-size:26vh;line-height:1;font-weight:200}
+.lista div{font-size:5vh;margin:.8vh 0;color:#bfe9e1}
+.fichas{display:grid;grid-template-columns:repeat(4,1fr);gap:1.6vh;width:100%}
+.ficha{border:1px solid #1d4a43;border-radius:2vh;padding:2.4vh 1vw;font-size:3.4vh;background:#0b1a18;color:#7fb3aa}
+.ficha.si{background:#35e0c0;color:#03120f;border-color:#35e0c0}
+#camimg{max-width:100%;max-height:78vh;border-radius:2vh}
+#inicio{position:fixed;inset:0;background:rgba(3,8,10,.96);display:none;z-index:45;color:#cfeee8;font-family:-apple-system,Roboto,sans-serif;align-items:center;justify-content:center}
+#inicio.on{display:flex}
+#apps{display:grid;grid-template-columns:repeat(4,1fr);gap:3vh 3vw;width:84vw}
+.app{text-align:center;font-size:3.2vh;color:#9fd6cc}
+.app i{display:block;font-style:normal;font-size:9vh;background:#0b1a18;border:1px solid #1d4a43;border-radius:3vh;padding:1.6vh 0;margin-bottom:.8vh}
+#caras{background-size:cover;background-position:center}
+#caras.confondo::before{content:"";position:absolute;inset:0;background:rgba(0,0,0,.45);pointer-events:none}
+#fondobtn{position:absolute;left:2vw;bottom:1vh;font-size:3.2vh;background:#0b1a18;color:#35e0c0;border:1px solid #1d4a43;border-radius:3vh;padding:1vh 2vw;z-index:3}
+.cara{position:relative;z-index:1}
+#fotocara{padding:0 !important;position:relative;background:#000}
+#fondo{position:absolute;inset:-5%;width:110%;height:110%;object-fit:cover;filter:blur(28px) brightness(.55)}
+#foto{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transition:opacity .5s}
+#puntos{position:absolute;bottom:1.6vh;left:0;right:0;text-align:center;font-size:3vh;color:#1d4a43}
+#puntos b{color:#35e0c0}
+#hablar{position:absolute;right:2vw;bottom:1vh;font-size:3.4vh;background:#0b1a18;color:#35e0c0;border:1px solid #1d4a43;border-radius:3vh;padding:1vh 2vw}
+#noche{position:fixed;inset:0;background:#000;display:none;flex-direction:column;align-items:center;justify-content:center;z-index:50;color:#2f6f65;font-family:-apple-system,Roboto,sans-serif;text-align:center}
+#noche.on{display:flex}
+#nh{font-size:30vh;line-height:1;font-weight:200;letter-spacing:.02em}
+#nf{font-size:6vh;margin-top:1vh;opacity:.8}
+#nw{margin-top:3vh;font-size:4.6vh;line-height:1.35;color:#2a5f57;max-width:90vw}
+#nw div{margin:.3vh 0}
+</style>
+</head>
+<body>
+  <div id="inicio"><div id="apps">
+    <div class="app" data-a="cal"><i>&#128197;</i>Calendario</div>
+    <div class="app" data-a="rec"><i>&#9989;</i>Recordatorios</div>
+    <div class="app" data-a="msg"><i>&#128172;</i>Mensajes</div>
+    <div class="app" data-a="ft"><i>&#128249;</i>FaceTime</div>
+    <div class="app" data-a="casa"><i>&#127968;</i>Casa</div>
+    <div class="app" data-a="cam"><i>&#128247;</i>Camara</div>
+    <div class="app" data-a="fot"><i>&#128444;</i>Fotos</div>
+    <div class="app" data-a="hab"><i>&#127908;</i>Hablar</div>
+  </div></div>
+  <div id="caras"><div id="carril">
+    <div class="cara"><div id="cr"></div><div id="cf" style="font-size:5vh;opacity:.8"></div><div id="cp" class="lista" style="margin-top:2vh"></div></div>
+    <div class="cara" id="fotocara"><button id="fondobtn" type="button">&#128444; Poner de fondo</button><img id="fondo" alt=""><img id="foto" alt=""><div id="fotovacia" style="display:none;font-size:4vh;opacity:.7">Pon fotos (.jpg o .png) en la carpeta <b>Nexo/fotos</b> del iMac y se ven aqui.</div></div>
+    <div class="cara"><h2>Calendario</h2><div id="cc" class="lista"></div><h2 style="margin-top:3vh">Recordatorios</h2><div id="ck" class="lista"></div></div>
+    <div class="cara"><h2>Casa</h2><div id="cz" class="fichas"></div></div>
+    <div class="cara"><h2>Camara</h2><img id="camimg" alt=""></div>
+  </div><div id="puntos"></div><button id="hablar" type="button">&#128172; Hablar con Nexo</button></div>
+  <div id="noche"><div id="nh"></div><div id="nf"></div><div id="nw"></div></div>
+  <header>
+    <div class="punto"></div>
+    <h1>NEXO <small>tu asistente personal</small></h1>
+    <a id="vercam" href="/camara/ver" title="Ver la camara del Echo" style="color:inherit;text-decoration:none;font-size:20px;margin-right:10px">&#128249;</a>
+    <button id="instalar" type="button" title="Instalar Nexo en este dispositivo">Instalar</button>
+  </header>
+  <div id="chat"></div>
+  <footer>
+    <button id="mic" title="Hablar">&#127908;</button>
+    <input id="texto" placeholder="Di Nexo o escribe&hellip;" autocomplete="off">
+    <button id="enviar">&#10148;</button>
+  </footer>
+
+<script>
+const chat = document.getElementById('chat');
+const caja = document.getElementById('texto');
+const btnEnviar = document.getElementById('enviar');
+const btnMic = document.getElementById('mic');
+
+function burbuja(texto, clase) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + clase;
+  d.textContent = texto;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+// Voz: que Nexo hable
+let reiniciarEscucha = null;
+function hablar(texto) {
+  try {
+    if (escuchaActiva) { hablando = true; try { reconocimiento.stop(); } catch (e) {} }
+    const u = new SpeechSynthesisUtterance(texto);
+    u.lang = 'es-ES';
+    u.rate = 1.0;
+    u.onend = u.onerror = () => {
+      hablando = false;
+      if (esperandoOrden) procesando = false;
+      if (escuchaActiva && !procesando && reiniciarEscucha) setTimeout(reiniciarEscucha, 350);
+    };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch (e) {
+    hablando = false;
+    if (esperandoOrden) procesando = false;
+    if (escuchaActiva && !procesando && reiniciarEscucha) setTimeout(reiniciarEscucha, 350);
+  }
+}
+
+let escuchaActiva = false;
+let esperandoOrden = false;
+let procesando = false;
+let hablando = false;
+let reconocimiento = null;
+
+async function enviar(textoForzado) {
+  const texto = String(textoForzado === undefined ? caja.value : textoForzado).trim();
+  if (!texto) return;
+  if (escuchaActiva) { procesando = true; try { reconocimiento.stop(); } catch (e) {} }
+  caja.value = '';
+  burbuja(texto, 'yo');
+  const esperando = burbuja('Nexo esta pensando\\u2026', 'pensando');
+  try {
+    const r = await fetch('/preguntar', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({texto})
+    });
+    const data = await r.json();
+    esperando.remove();
+    if (data.respuesta) {
+      burbuja(data.respuesta, 'nexo');
+      hablar(data.respuesta);
+    } else {
+      burbuja('(Ups: ' + (data.error || 'algo fallo') + ')', 'nexo');
+    }
+  } catch (e) {
+    esperando.remove();
+    burbuja('(No pude conectar con el cerebro: ' + e + ')', 'nexo');
+  } finally {
+    procesando = false;
+    if (escuchaActiva && !hablando) setTimeout(iniciarEscucha, 400);
+  }
+}
+
+btnEnviar.addEventListener('click', enviar);
+caja.addEventListener('keydown', e => { if (e.key === 'Enter') enviar(); });
+
+// Activación por voz: toca el micrófono y di "Nexo" para despertarlo.
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Rec && !/Android/i.test(navigator.userAgent)) {
+  reconocimiento = new Rec();
+  reconocimiento.lang = 'es-ES';
+  reconocimiento.continuous = true;
+  reconocimiento.interimResults = false;
+  reconocimiento.maxAlternatives = 1;
+  function iniciarEscucha() {
+    if (!escuchaActiva || procesando || hablando) return;
+    try { reconocimiento.start(); } catch (e) {}
+  }
+  reiniciarEscucha = iniciarEscucha;
+  function desactivarEscucha() {
+    escuchaActiva = false;
+    esperandoOrden = false;
+    btnMic.classList.remove('oyendo');
+    btnMic.title = 'Activar escucha con “Nexo”';
+    btnMic.setAttribute('aria-label', 'Activar escucha con Nexo');
+    try { reconocimiento.stop(); } catch (e) {}
+  }
+  btnMic.addEventListener('click', () => {
+    if (escuchaActiva) { desactivarEscucha(); return; }
+    escuchaActiva = true;
+    btnMic.classList.add('oyendo');
+    btnMic.title = 'Escuchando: di “Nexo” · toca para apagar';
+    btnMic.setAttribute('aria-label', 'Escuchando. Toca para apagar el micrófono');
+    iniciarEscucha();
+  });
+  reconocimiento.onresult = e => {
+    const dicho = (e.results[e.resultIndex][0].transcript || '').trim();
+    if (esperandoOrden) { esperandoOrden = false; enviar(dicho); return; }
+    const partes = dicho.match(/\\bnexo\\b[,.!?;:]?\\s*(.*)$/i);
+    if (!partes) return;
+    const orden = (partes[1] || '').trim();
+    if (orden) { enviar(orden); return; }
+    esperandoOrden = true;
+    procesando = true;
+    try { reconocimiento.stop(); } catch (e) {}
+    burbuja('Nexo activado. Di tu orden.', 'nexo');
+    hablar('Te escucho.');
+  };
+  reconocimiento.onend = () => {
+    if (escuchaActiva && !procesando && !hablando) setTimeout(iniciarEscucha, 350);
+  };
+  reconocimiento.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      desactivarEscucha();
+      burbuja('El navegador no permitió usar el micrófono. Revisa el permiso de Nexo.', 'nexo');
+    }
+  };
+} else if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  // Aparatos sin reconocimiento de voz (como el Echo): el aparato solo graba frases cortas
+  // y las manda al iMac (/oir), que las convierte en texto con whisper. Nada sale de tu WiFi.
+  let flujo = null, ctxAudio = null, nodo = null;
+  let trozos = [], hayVoz = false, silencioMs = 0, vozMs = 0, ruido = 0.008;
+  let transcribiendo = false, fallos = 0;
+  const MAX_MS = 7000, SILENCIO_FIN = 600, MIN_VOZ = 400;
+  let previo = [];
+
+  function envolverWav(muestras, tasa) {
+    const n = muestras.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+    const t = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    t(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); t(8, 'WAVE'); t(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, tasa, true); v.setUint32(28, tasa * 2, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); t(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, muestras[i]));
+      v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return b;
+  }
+
+  function a16k(datos, tasa) {
+    if (tasa === 16000) return datos;
+    const razon = tasa / 16000, n = Math.floor(datos.length / razon), s = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * razon), z = Math.min(datos.length, Math.floor((i + 1) * razon));
+      let suma = 0; for (let k = a; k < z; k++) suma += datos[k];
+      s[i] = suma / Math.max(1, z - a);
+    }
+    return s;
+  }
+
+  function dichoDeOido(dicho) {
+    if (esperandoOrden) { esperandoOrden = false; procesando = false; enviar(dicho); return; }
+    const partes = dicho.match(/\\b(?:nexo|nexus|necso|neso|nekso|nxo|nesso|mexo|nexos|lexo)\\b[,.!?;:]?\\s*(.*)$/i);
+    if (!partes) return;
+    const orden = (partes[1] || '').trim();
+    if (orden.length > 1) { window.despertarPantalla(20); enviar(orden); return; }
+    esperandoOrden = true; window.despertarPantalla(60);
+    setTimeout(() => { esperandoOrden = false; }, 8000);
+    burbuja('Nexo activado. Di tu orden.', 'nexo');
+    hablar('Te escucho.');
+  }
+
+  async function mandarAlOido(muestras, tasa) {
+    transcribiendo = true;
+    try {
+      const wav = envolverWav(a16k(muestras, tasa), 16000);
+      const r = await fetch('/oir', { method: 'POST', headers: {'content-type': 'audio/wav'}, body: wav });
+      const data = await r.json();
+      if (data.error) {
+        if (++fallos === 1) burbuja('(No pude oir: ' + data.error + ')', 'nexo');
+        if (/no esta instalado/.test(data.error)) desactivarEscucha();
+      } else {
+        fallos = 0;
+        const dicho = (data.texto || '').trim();
+        if (dicho) dichoDeOido(dicho);
+      }
+    } catch (e) {
+      if (++fallos === 1) burbuja('(No pude conectar con el oido de Nexo)', 'nexo');
+    } finally { transcribiendo = false; }
+  }
+
+  function cerrarFrase(tasa) {
+    const largo = trozos.reduce((a, c) => a + c.length, 0), todo = new Float32Array(largo);
+    let p = 0; for (const c of trozos) { todo.set(c, p); p += c.length; }
+    let pico = 0; for (let i = 0; i < todo.length; i++) { const a = Math.abs(todo[i]); if (a > pico) pico = a; }
+    if (pico > 0.001) { const g = Math.min(20, 0.9 / pico); for (let i = 0; i < todo.length; i++) todo[i] *= g; }
+    const quedaVoz = vozMs >= MIN_VOZ;
+    trozos = []; hayVoz = false; silencioMs = 0; vozMs = 0;
+    if (quedaVoz) mandarAlOido(todo, tasa);
+  }
+
+  async function iniciarOido() {
+    try {
+      if (!flujo) {
+        flujo = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+        ctxAudio = new (window.AudioContext || window.webkitAudioContext)();
+        const fuente = ctxAudio.createMediaStreamSource(flujo);
+        nodo = ctxAudio.createScriptProcessor(4096, 1, 1);
+        nodo.onaudioprocess = ev => {
+          const datos = ev.inputBuffer.getChannelData(0), ms = datos.length / ctxAudio.sampleRate * 1000;
+          if (!escuchaActiva || procesando || hablando || transcribiendo) {
+            trozos = []; hayVoz = false; silencioMs = 0; vozMs = 0; return;
+          }
+          let e = 0; for (let i = 0; i < datos.length; i++) e += datos[i] * datos[i];
+          const rms = Math.sqrt(e / datos.length), umbral = Math.max(0.015, ruido * 3);
+          if (rms > umbral) { if (!hayVoz) trozos = previo.slice(); hayVoz = true; silencioMs = 0; vozMs += ms; }
+          else { silencioMs += ms; if (!hayVoz) ruido = ruido * 0.95 + rms * 0.05; }
+          if (hayVoz) trozos.push(new Float32Array(datos));
+          const dur = trozos.length * ms;
+          if (hayVoz && (silencioMs > SILENCIO_FIN || dur > MAX_MS)) cerrarFrase(ctxAudio.sampleRate);
+          else if (!hayVoz) { previo.push(new Float32Array(datos)); if (previo.length > 3) previo.shift(); }
+        };
+        fuente.connect(nodo); nodo.connect(ctxAudio.destination);
+      }
+      if (ctxAudio.state === 'suspended') await ctxAudio.resume();
+      return true;
+    } catch (e) {
+      burbuja('El aparato no dejó usar el micrófono. Revisa el permiso de Nexo.', 'nexo');
+      return false;
+    }
+  }
+
+  function desactivarEscucha() {
+    escuchaActiva = false; esperandoOrden = false;
+    btnMic.classList.remove('oyendo');
+    btnMic.title = 'Activar escucha con “Nexo”';
+    btnMic.setAttribute('aria-label', 'Activar escucha con Nexo');
+  }
+  async function activarEscucha() {
+    if (!(await iniciarOido())) return;
+    escuchaActiva = true;
+    btnMic.classList.add('oyendo');
+    btnMic.title = 'Escuchando: di “Nexo” · toca para apagar';
+    btnMic.setAttribute('aria-label', 'Escuchando. Toca para apagar el micrófono');
+  }
+  window.iniciarEscucha = function () {};
+  reiniciarEscucha = function () {};
+  btnMic.addEventListener('click', () => { escuchaActiva ? desactivarEscucha() : activarEscucha(); });
+  // En el Echo (kiosko) intenta quedar escuchando solo; si el aparato pide un toque, basta tocar el micrófono.
+  if (/Android/i.test(navigator.userAgent)) activarEscucha();
+} else {
+  btnMic.title = 'Este navegador no ofrece micrófono';
+  btnMic.disabled = true;
+  btnMic.style.opacity = '.45';
+}
+
+
+
+// ---- Pantalla: modo noche (por poca luz o por orden), hora, calendario, recordatorios ----
+const noche = document.getElementById('noche'), nh = document.getElementById('nh'),
+      nf = document.getElementById('nf'), nw = document.getElementById('nw');
+let panel = { config: { automatico: true, umbral_noche: 30, umbral_dia: 50, segundos_para_noche: 20 }, widgets: [], forzado: '', eventos: [], recordatorios: [] };
+let luzActual = null, oscuroDesde = 0, claroDesde = 0, despiertoHasta = 0, nocheAuto = false;
+const esc = t => String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function pintarNoche() {
+  const f = new Date();
+  nh.textContent = f.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const quiere = id => panel.widgets.some(w => w.tipo === id);
+  nf.textContent = quiere('fecha') ? f.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
+  nh.style.display = quiere('hora') ? '' : 'none';
+  let h = '';
+  for (const w of panel.widgets) {
+    if (w.tipo === 'calendario') h += panel.eventos.slice(0, 3).map(e => '<div>' + esc(e.hora) + ' · ' + esc(e.titulo) + '</div>').join('');
+    else if (w.tipo === 'recordatorios') h += panel.recordatorios.slice(0, 3).map(r => '<div>• ' + esc(r) + '</div>').join('');
+    else if (w.tipo === 'texto') h += '<div>' + esc(w.texto || '') + '</div>';
+  }
+  nw.innerHTML = h;
+}
+function decidirNoche() {
+  const ahora = Date.now();
+  let on;
+  if (panel.forzado === 'noche') on = true;
+  else if (panel.forzado === 'dia') on = false;
+  else on = nocheAuto;
+  if (ahora < despiertoHasta) on = false;
+  if (on) pintarNoche();
+  noche.classList.toggle('on', on);
+}
+window.reportarLuz = function (luz) {
+  luzActual = luz;
+  const c = panel.config, ahora = Date.now();
+  if (!c.automatico) { nocheAuto = false; return; }
+  if (luz < c.umbral_noche) { claroDesde = 0; if (!oscuroDesde) oscuroDesde = ahora; if (ahora - oscuroDesde > c.segundos_para_noche * 1000) nocheAuto = true; }
+  else if (luz > c.umbral_dia) { oscuroDesde = 0; if (!claroDesde) claroDesde = ahora; if (ahora - claroDesde > 5000) nocheAuto = false; }
+  else { oscuroDesde = 0; claroDesde = 0; }
+};
+window.despertarPantalla = function (seg) { despiertoHasta = Date.now() + (seg || 60) * 1000; ultimaActividad = Date.now(); const c = document.getElementById('caras'); if (c) c.classList.remove('on'); const ini = document.getElementById('inicio'); if (ini) ini.classList.remove('on'); decidirNoche(); };
+noche.addEventListener('click', () => window.despertarPantalla(120));
+async function traerPanel() { try { panel = await (await fetch('/pantalla/datos', { cache: 'no-store' })).json(); } catch (e) {} decidirNoche(); }
+traerPanel(); setInterval(traerPanel, 20000); setInterval(decidirNoche, 1000);
+
+
+// ---- Caras (como un "home view"): desliza izquierda/derecha entre Reloj, Calendario, Casa y Camara ----
+const caras = document.getElementById('caras'), carril = document.getElementById('carril');
+let caraActual = 0, ultimaActividad = Date.now(), estadosCasa = {};
+const NOMBRES_CARAS = 5;
+function irACara(n) {
+  caraActual = Math.max(0, Math.min(NOMBRES_CARAS - 1, n));
+  carril.style.transform = 'translateX(' + (-20 * caraActual) + '%)';
+  document.getElementById('puntos').innerHTML = Array.from({length: NOMBRES_CARAS}, (_, i) => i === caraActual ? '<b>&#9679;</b> ' : '&#9679; ').join('');
+  const img = document.getElementById('camimg');
+  if (caraActual === 4) { if (!img.getAttribute('src')) img.src = '/camara/stream'; } else img.removeAttribute('src');
+  if (caraActual === 1) pasarFoto();
+  document.getElementById('puntos').style.opacity = caraActual === 1 ? '.25' : '1';
+}
+function pintarCaras() {
+  const f = new Date();
+  document.getElementById('cr').textContent = f.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', hour12: false });
+  document.getElementById('cf').textContent = f.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  const ev = panel.eventos || [], rc = panel.recordatorios || [];
+  const cerca = Date.now() - (window.ultimoMovimiento || 0) < 20000;   // alguien se movio hace poco = cerca
+  document.getElementById('cr').style.fontSize = cerca ? '22vh' : '34vh';
+  document.getElementById('cp').style.display = cerca ? '' : 'none';
+  document.getElementById('cp').innerHTML = ev.slice(0, 1).map(e => '<div>' + esc(e.hora) + ' · ' + esc(e.titulo) + '</div>').join('');
+  document.getElementById('cc').innerHTML = ev.length ? ev.slice(0, 5).map(e => '<div>' + esc(e.hora) + ' · ' + esc(e.titulo) + '</div>').join('') : '<div style="opacity:.6">Nada pronto</div>';
+  document.getElementById('ck').innerHTML = rc.length ? rc.slice(0, 4).map(r => '<div>• ' + esc(r) + '</div>').join('') : '<div style="opacity:.6">Sin recordatorios</div>';
+  document.getElementById('cz').innerHTML = Object.keys(estadosCasa).map(n => '<div class="ficha' + (estadosCasa[n] ? ' si' : '') + '" data-n="' + esc(n) + '">' + esc(n) + '</div>').join('');
+}
+async function traerCasa() { try { estadosCasa = await (await fetch('/casa/estado', { cache: 'no-store' })).json(); } catch (e) {} }
+document.getElementById('cz').addEventListener('click', async ev => {
+  const n = ev.target.dataset && ev.target.dataset.n; if (!n) return;
+  ev.target.style.opacity = '.5';
+  try { const r = await (await fetch('/casa/toggle', { method: 'POST', body: JSON.stringify({ nombre: n }) })).json(); if (r.ok) estadosCasa[n] = r.prendido; } catch (e) {}
+  pintarCaras();
+});
+// Fotos (carpeta Nexo/fotos)
+let listaFotos = [], idxFoto = 0, fotoActual = '';
+function aplicarFondo() {
+  fetch('/fondo/actual', { cache: 'no-store' }).then(r => {
+    if (r.ok) { caras.style.backgroundImage = 'url(/fondo/actual?t=' + Date.now() + ')'; caras.classList.add('confondo'); }
+    else { caras.style.backgroundImage = ''; caras.classList.remove('confondo'); }
+  }).catch(() => {});
+}
+aplicarFondo(); setInterval(aplicarFondo, 120000);
+document.getElementById('fondobtn').addEventListener('click', async () => {
+  if (!fotoActual) return;
+  const b = document.getElementById('fondobtn'); b.textContent = 'Listo ✓';
+  try { await fetch('/fondo', { method: 'POST', body: JSON.stringify({ foto: fotoActual }) }); aplicarFondo(); } catch (e) {}
+  setTimeout(() => { b.innerHTML = '&#128444; Poner de fondo'; }, 2000);
+});
+setInterval(() => { listaFotos = []; }, 600000);   // cada 5 min vuelve a mirar tu galeria
+async function pasarFoto() {
+  try { if (!listaFotos.length) listaFotos = await (await fetch('/fotos/lista', { cache: 'no-store' })).json(); } catch (e) {}
+  const im = document.getElementById('foto'), v = document.getElementById('fotovacia');
+  if (!listaFotos.length) { im.style.display = 'none'; v.style.display = ''; return; }
+  im.style.display = ''; v.style.display = 'none';
+  if (!idxFoto) idxFoto = parseInt(localStorage.getItem('nexoFoto') || '0', 10) || 0;
+  const u = '/fotos/ver/' + encodeURIComponent(listaFotos[idxFoto % listaFotos.length]);
+  idxFoto = (idxFoto + 1) % listaFotos.length; localStorage.setItem('nexoFoto', String(idxFoto));
+  im.src = u; document.getElementById('fondo').src = u; fotoActual = listaFotos[(idxFoto + listaFotos.length - 1) % listaFotos.length];
+}
+setInterval(() => { if (caras.classList.contains('on') && caraActual === 1) pasarFoto(); }, 6000);
+// Deslizar: izquierda/derecha cambia de cara; hacia arriba abre el inicio (apps)
+const inicio = document.getElementById('inicio');
+let toqueX = null, toqueY = null;
+caras.addEventListener('touchstart', e => { toqueX = e.touches[0].clientX; toqueY = e.touches[0].clientY; ultimaActividad = Date.now(); }, { passive: true });
+caras.addEventListener('touchend', e => {
+  ultimaActividad = Date.now();
+  if (toqueX === null) return;
+  const dx = e.changedTouches[0].clientX - toqueX, dy = e.changedTouches[0].clientY - toqueY; toqueX = null;
+  if (dy < -80 && Math.abs(dy) > Math.abs(dx)) { inicio.classList.add('on'); return; }
+  if (Math.abs(dx) > 60) irACara(caraActual + (dx < 0 ? 1 : -1));
+});
+let inicioY = null;
+inicio.addEventListener('touchstart', e => { inicioY = e.touches[0].clientY; ultimaActividad = Date.now(); }, { passive: true });
+inicio.addEventListener('touchend', e => { if (inicioY !== null && e.changedTouches[0].clientY - inicioY > 80) inicio.classList.remove('on'); inicioY = null; });
+document.getElementById('apps').addEventListener('click', e => {
+  const a = e.target.closest('.app'); if (!a) return;
+  const k = a.dataset.a; inicio.classList.remove('on');
+  if (k === 'fot') irACara(1); else if (k === 'cal' || k === 'rec') irACara(2); else if (k === 'casa') irACara(3); else if (k === 'cam') irACara(4);
+  else {
+    caras.classList.remove('on');
+    const frases = { msg: 'Di: “Nexo, mándale un mensaje a Mamá que ya voy”.', ft: 'Di: “Nexo, llama a Mamá por FaceTime”.', hab: 'Te escucho. Di “Nexo” y tu orden.' };
+    burbuja(frases[k] || '', 'nexo');
+  }
+});
+document.getElementById('hablar').addEventListener('click', () => { caras.classList.remove('on'); inicio.classList.remove('on'); ultimaActividad = Date.now(); });
+['touchstart', 'click', 'keydown'].forEach(t => document.addEventListener(t, () => { ultimaActividad = Date.now(); }, true));
+const ES_ECHO = /Android/i.test(navigator.userAgent) || /[?&]caras=1/.test(location.search);
+if (ES_ECHO) {
+  irACara(0); traerCasa(); setInterval(traerCasa, 10000);
+  setInterval(() => {
+    const quieta = Date.now() - ultimaActividad > 45000 && !hablando && !procesando && !noche.classList.contains('on');
+    if (quieta && !caras.classList.contains('on')) { irACara(0); caras.classList.add('on'); }
+    if (caras.classList.contains('on')) pintarCaras();
+  }, 1000);
+}
+
+// Camara de seguridad: el Echo manda una foto por segundo al iMac (solo dentro de tu WiFi).
+if (/Android/i.test(navigator.userAgent) && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  (async function camaraDeSeguridad() {
+    try {
+      const flujoV = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+      const vid = document.createElement('video');
+      vid.muted = true; vid.playsInline = true; vid.srcObject = flujoV;
+      await vid.play();
+      const lienzo = document.createElement('canvas');
+      const mini = document.createElement('canvas'); mini.width = 64; mini.height = 48;
+      const mctx = mini.getContext('2d', { willReadFrequently: true });
+      let anterior = null, calentando = 5;
+      function hayMovimiento() {
+        mctx.drawImage(vid, 0, 0, 64, 48);
+        const d = mctx.getImageData(0, 0, 64, 48).data, g = new Uint8Array(64 * 48);
+        for (let i = 0; i < g.length; i++) g[i] = (d[i*4] + d[i*4+1] + d[i*4+2]) / 3;
+        let sumaLuz = 0; for (let i = 0; i < g.length; i++) sumaLuz += g[i];
+        window.reportarLuz(sumaLuz / g.length); window.luzMedida = Math.round(sumaLuz / g.length);
+        let mov = false;
+        if (anterior) {
+          let cambiados = 0, suma = 0;
+          for (let i = 0; i < g.length; i++) { const x = Math.abs(g[i] - anterior[i]); suma += x; if (x > 25) cambiados++; }
+          const media = suma / g.length;
+          // si toda la imagen cambia igual (luz que se prende o apaga) no cuenta como persona
+          mov = cambiados / g.length > 0.04 && media < 60;
+        }
+        if (mov) window.ultimoMovimiento = Date.now();
+        anterior = g;
+        if (calentando > 0) { calentando--; return false; }
+        return mov;
+      }
+      // Video casi en vivo: ~10 fotos por segundo, una detras de otra (sin acumular retraso).
+      let ultimoMov = 0, movPendiente = false;
+      while (true) {
+        const t0 = performance.now();
+        if (vid.videoWidth) {
+          if (t0 - ultimoMov >= 1000) { ultimoMov = t0; if (hayMovimiento()) movPendiente = true; }
+          lienzo.width = 480; lienzo.height = 360;
+          lienzo.getContext('2d').drawImage(vid, 0, 0, 480, 360);
+          const b = await new Promise(ok => lienzo.toBlob(ok, 'image/jpeg', 0.45));
+          if (b) {
+            try { await fetch('/camara/frame', { method: 'POST', headers: {'content-type': 'image/jpeg', 'x-movimiento': movPendiente ? '1' : '0', 'x-luz': String(window.luzMedida || 0)}, body: b }); movPendiente = false; } catch (e) {}
+          }
+        }
+        const falta = 30 - (performance.now() - t0);
+        await new Promise(ok => setTimeout(ok, Math.max(5, falta)));
+      }
+    } catch (e) { burbuja('La camara del Echo no se pudo abrir: ' + (e.name || e), 'nexo'); }
+  })();
+}
+
+burbuja('Hola. Soy Nexo. Toca el micrófono y di “Nexo” para activarme, o escríbeme.', 'nexo');
+
+// Instalar Nexo: menú automático donde existe y pasos de Safari en iPhone/iPad.
+const btnInstalar = document.getElementById('instalar');
+let instalacionPendiente = null;
+const yaInstalada = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+if (yaInstalada) btnInstalar.hidden = true;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  instalacionPendiente = e;
+  btnInstalar.hidden = false;
+});
+window.addEventListener('appinstalled', () => { btnInstalar.hidden = true; instalacionPendiente = null; });
+btnInstalar.addEventListener('click', async () => {
+  if (instalacionPendiente) {
+    instalacionPendiente.prompt();
+    await instalacionPendiente.userChoice;
+    instalacionPendiente = null;
+    return;
+  }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  alert(ios
+    ? 'En Safari, toca Compartir y elige “Añadir a pantalla de inicio”.'
+    : 'Abre el menú del navegador y elige “Instalar Nexo” o “Añadir a pantalla de inicio”.');
+});
+
+// Registrar el "service worker" para que Nexo sea instalable como app
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(function(){});
+}
+</script>
+</body>
+</html>"""
+
+
+# ---- App instalable (PWA) ----
+MANIFEST = json.dumps({
+    "name": "Nexo",
+    "short_name": "Nexo",
+    "description": "Tu asistente Nexo.",
+    "lang": "es",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "any",
+    "background_color": "#05060a",
+    "theme_color": "#05060a",
+    "icons": [
+        {"src": "/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+        {"src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        {"src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+}, ensure_ascii=False)
+
+# El service worker guarda la "cascara" (para que la app abra aunque el iMac
+# tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
+SW_JS = """
+const CACHE = 'nexo-v19';
+const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
+self.addEventListener('install', function(e){
+  e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
+});
+self.addEventListener('activate', function(e){
+  e.waitUntil(caches.keys().then(function(keys){return Promise.all(keys.filter(function(k){return k.indexOf('nexo-')===0 && k!==CACHE;}).map(function(k){return caches.delete(k);}));}).then(function(){return self.clients.claim();}));
+});
+self.addEventListener('fetch', function(e){
+  var url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.pathname === '/preguntar') return;
+  e.respondWith(
+    fetch(e.request).then(function(r){
+      var copy = r.clone();
+      caches.open(CACHE).then(function(c){ c.put(e.request, copy); }).catch(function(){});
+      return r;
+    }).catch(function(){ return caches.match(e.request).then(function(m){ return m || caches.match('/'); }); })
+  );
+});
+"""
+
+
+import threading
+ULTIMO_FRAME = {"datos": None, "hora": 0.0, "n": 0}
+COND_FRAME = threading.Condition()
+OTRAS_CAMARAS = {}   # otras camaras de la casa (un iPhone viejo, otra tablet...): nombre -> mismo formato que ULTIMO_FRAME
+
+
+def _cam(nombre):
+    """La camara 'echo' es ULTIMO_FRAME; las demas se crean al llegar su primera foto."""
+    if not nombre or nombre == "echo":
+        return ULTIMO_FRAME
+    return OTRAS_CAMARAS.get(nombre)
+
+
+def _nombre_cam(ruta_completa):
+    import re, urllib.parse
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(ruta_completa).query)
+    n = (q.get("cam", ["echo"])[0] or "echo").lower()
+    return n if re.fullmatch(r"[a-z0-9-]{1,20}", n) else "echo"
+CAPTURAS = os.path.join(AQUI, "capturas")
+ULTIMA_ALERTA = {"hora": 0.0}
+
+
+def guardar_alerta(datos):
+    """Movimiento: guarda la foto (maximo 200), avisa en el iMac y deja constancia."""
+    import time
+    ahora = time.time()
+    if ahora - ULTIMA_ALERTA["hora"] < 60:
+        return
+    ULTIMA_ALERTA["hora"] = ahora
+    os.makedirs(CAPTURAS, exist_ok=True)
+    nombre = time.strftime("%Y%m%d-%H%M%S") + ".jpg"
+    with open(os.path.join(CAPTURAS, nombre), "wb") as f:
+        f.write(datos)
+    viejas = sorted(os.listdir(CAPTURAS))
+    for v in viejas[:-200]:
+        try:
+            os.remove(os.path.join(CAPTURAS, v))
+        except OSError:
+            pass
+    try:
+        subprocess.Popen(["osascript", "-e",
+                          'display notification "Nexo vio movimiento en la camara del Echo" '
+                          'with title "Nexo" sound name "Glass"'])
+    except Exception:
+        pass
+
+
+VISOR = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Camaras de Nexo</title>
+<style>body{margin:0;background:#05080c;color:#cfe;font-family:-apple-system,sans-serif;text-align:center}
+.c{display:inline-block;margin:8px;vertical-align:top}.c img{max-width:92vw;max-height:70vh;border-radius:12px;display:block}
+.c b{display:block;padding:4px;color:#5ef}#e{padding:10px;opacity:.8}a{color:#5ef}</style></head>
+<body><div id="e">Cargando...</div><div id="g"></div><div><a href="/">&larr; Volver a Nexo</a> &middot; <a href="/camara/emisor">Usar este aparato como camara</a></div>
+<h3 style="margin:14px 0 4px">Movimientos detectados</h3><div id="m" style="padding:6px"></div>
+<script>
+const g=document.getElementById('g'),e=document.getElementById('e');let activas={};
+async function ver(){try{const l=await (await fetch('/camara/lista',{cache:'no-store'})).json();
+const vivas=l.filter(c=>c.edad<8);e.textContent=vivas.length?'En vivo ('+vivas.length+(vivas.length>1?' camaras)':' camara)'):'Sin senal de ninguna camara';
+for(const c of vivas){if(!activas[c.id]){const d=document.createElement('div');d.className='c';d.innerHTML='<b>'+c.nombre+'</b><img src="/camara/stream?cam='+c.id+'">';g.appendChild(d);activas[c.id]=d;}}
+for(const id in activas){if(!vivas.find(c=>c.id===id)){activas[id].remove();delete activas[id];}}}catch(x){e.textContent='Sin conexion con Nexo';}}
+ver();setInterval(ver,2000);
+async function movs(){try{const l=await (await fetch('/camara/capturas',{cache:'no-store'})).json();
+document.getElementById('m').innerHTML=l.length?l.map(n=>'<a href="/camara/captura/'+n+'" target="_blank" style="display:inline-block;margin:4px"><img src="/camara/captura/'+n+'" style="width:150px;margin:0;border-radius:8px"><br>'+n.slice(9,11)+':'+n.slice(11,13)+' '+n.slice(6,8)+'/'+n.slice(4,6)+'</a>').join(''):'Nada todavia.';}catch(x){}}
+movs();setInterval(movs,10000);
+</script></body></html>"""
+
+EMISOR = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Camara para Nexo</title>
+<style>body{margin:0;background:#05080c;color:#cfe;font-family:-apple-system,sans-serif;text-align:center;padding:16px}
+button,input{font-size:20px;padding:12px 18px;border-radius:12px;border:0;margin:8px}button{background:#35e0c0;color:#03120f}
+video{max-width:90vw;max-height:50vh;border-radius:12px;margin-top:10px}a{color:#5ef}small{opacity:.7}</style></head>
+<body><h2>Usar este aparato como camara</h2>
+<div>Nombre: <input id="n" value="iphone-viejo" maxlength="20"></div>
+<button id="b">Empezar</button><div id="m"><small>Este aparato debe estar en tu WiFi. Si dice que no hay camara, instala el certificado de Nexo:
+<a href="/nexo-ca.crt">descargar</a> y luego confiar en el (Ajustes &gt; General &gt; Informacion &gt; Confianza de certificados).</small></div>
+<video id="v" muted playsinline></video>
+<script>
+const m=document.getElementById('m');
+document.getElementById('b').onclick=async()=>{
+ const n=(document.getElementById('n').value||'camara').toLowerCase().replace(/[^a-z0-9-]/g,'-').slice(0,20);
+ if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){m.textContent='Este aparato necesita abrir esta pagina con https:// (puerto 5152) y el certificado de Nexo instalado.';return;}
+ try{const f=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:480}});
+ const v=document.getElementById('v');v.srcObject=f;await v.play();m.textContent='Transmitiendo como "'+n+'". Deja esta pantalla abierta.';
+ const c=document.createElement('canvas');
+ while(true){const t0=performance.now();c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+ const b=await new Promise(o=>c.toBlob(o,'image/jpeg',0.5));try{await fetch('/camara/frame?cam='+n,{method:'POST',headers:{'content-type':'image/jpeg'},body:b});}catch(e){}
+ await new Promise(o=>setTimeout(o,Math.max(5,100-(performance.now()-t0))));}
+ }catch(e){m.textContent='No pude abrir la camara: '+(e.name||e);}};
+</script></body></html>"""
+
+
+ALUCINACIONES = {"gracias", "adios", "chao", "hasta luego", "hasta la proxima", "subtitulos", "suscribete",
+                 "amen", "ok", "mmm", "eh", "ah", "oh", "hola", "dicho", "op", "bien", "si", "no"}
+
+
+def limpiar_texto_oido(crudo):
+    """Whisper inventa frases con ruido o musica ([Musica], Gracias, Adios...). Se descartan."""
+    import re, unicodedata
+    t = re.sub(r"[\[\(][^\]\)]*[\]\)]", " ", crudo)          # [Musica], (Cantando)
+    t = " ".join(t.split())
+    base = unicodedata.normalize("NFD", t.lower())
+    base = "".join(c for c in base if not unicodedata.combining(c))
+    base = re.sub(r"[^a-z0-9 ]", " ", base)
+    palabras = base.split()
+    if not palabras or all(w in ALUCINACIONES for w in palabras):
+        return ""
+    if len(set(palabras)) == 1 and len(palabras) >= 3:           # "op op op op"
+        return ""
+    return t
+
+
+GALERIA = os.path.expanduser("~/Pictures/Photos Library.photoslibrary/resources/derivatives")
+_gal_cache = {"hora": 0.0, "lista": []}
+
+
+def _original_a_jpeg(rel):
+    """Foto original (HEIC, etc.) -> JPEG de 1280 px con 'sips' de macOS; se guarda en cache local."""
+    import hashlib
+    cache = os.path.join(AQUI, ".cache-fotos")
+    os.makedirs(cache, exist_ok=True)
+    salida = os.path.join(cache, hashlib.sha1(rel.encode()).hexdigest() + ".jpg")
+    if not os.path.exists(salida):
+        origen = os.path.expanduser("~/Pictures/Photos Library.photoslibrary/originals/" + rel)
+        subprocess.run(["sips", "-Z", "1280", "-s", "format", "jpeg", origen, "--out", salida],
+                       capture_output=True, timeout=60)
+    return salida
+
+
+def _ruta_foto(nom):
+    if nom.startswith("o/"):
+        return _original_a_jpeg(nom[2:])
+    if nom.startswith("g/"):
+        return os.path.join(GALERIA, nom[2:])
+    return os.path.join(AQUI, "fotos", nom)
+
+
+RUTA_FONDO = os.path.join(AQUI, "fondo.txt")
+
+
+def _fondo_actual():
+    try:
+        with open(RUTA_FONDO, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _fotos_galeria():
+    """TODA tu galeria de Fotos (de la mas vieja a la mas nueva, sin borradas ni ocultas).
+    Usa las copias medianas que Fotos ya tiene; no se copian ni salen del iMac."""
+    import time, sqlite3, shutil as _sh
+    if time.time() - _gal_cache["hora"] < 300 and _gal_cache["lista"] is not None:
+        return _gal_cache["lista"]
+    lista = []
+    if pantalla.leer_config().get("fotos_galeria", True) is not False:
+        tmp = tempfile.mkdtemp(prefix="nexo-db-")
+        try:
+            base = os.path.expanduser("~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite")
+            for suf in ("", "-wal", "-shm"):
+                if os.path.exists(base + suf):
+                    _sh.copy(base + suf, os.path.join(tmp, "Photos.sqlite" + suf))
+            con = sqlite3.connect(os.path.join(tmp, "Photos.sqlite"))
+            raiz = os.path.expanduser("~/Pictures/Photos Library.photoslibrary")
+            for u, dr, fn in con.execute("select ZUUID, ZDIRECTORY, ZFILENAME from ZASSET where ZKIND=0 and ZTRASHEDSTATE=0 "
+                                         "and ZHIDDEN=0 and ZUUID is not null order by ZDATECREATED asc"):
+                rel = "%s/%s_1_105_c.jpeg" % (u[0].upper(), u)
+                if os.path.exists(os.path.join(GALERIA, rel)):
+                    lista.append("g/" + rel)
+                elif dr and fn and os.path.exists(os.path.join(raiz, "originals", dr, fn)):
+                    lista.append("o/%s/%s" % (dr, fn))
+            con.close()
+        except Exception:
+            lista = []
+        finally:
+            _sh.rmtree(tmp, ignore_errors=True)
+    _gal_cache.update(hora=time.time(), lista=lista)
+    return lista
+
+
+def _lista_fotos():
+    d = os.path.join(AQUI, "fotos")
+    try:
+        propias = sorted(n for n in os.listdir(d) if n.lower().endswith((".jpg", ".jpeg", ".png")) and not n.startswith("."))
+    except OSError:
+        propias = []
+    return propias + _fotos_galeria()
+
+
+ADB = leer_valor("ADB_RUTA") or shutil.which("adb") or ""
+
+
+def _brillo_automatico():
+    """Como el brillo adaptable de HomeView: el iMac ajusta el brillo del Echo (por cable USB) segun la luz del cuarto."""
+    import time
+    if not ADB or not os.path.isfile(ADB):
+        return
+    ultimo = -1
+    while True:
+        time.sleep(6)
+        try:
+            luz = ULTIMO_FRAME.get("luz")
+            if luz is None or time.time() - ULTIMO_FRAME["hora"] > 20:
+                continue
+            nivel = 3 if luz < 15 else 20 if luz < 35 else 70 if luz < 60 else 140 if luz < 100 else 230
+            if nivel != ultimo:
+                subprocess.run([ADB, "shell", "settings", "put", "system", "screen_brightness_mode", "0"], timeout=10, capture_output=True)
+                subprocess.run([ADB, "shell", "settings", "put", "system", "screen_brightness", str(nivel)], timeout=10, capture_output=True)
+                ultimo = nivel
+        except Exception:
+            pass
+
+
+CASA_CACHE = {"hora": 0.0, "estados": {}, "trabajando": False}
+
+
+def _estados_casa():
+    """Lee (en segundo plano, cada 8 s como mucho) si cada aparato esta prendido."""
+    import time, threading
+    if casa is None:
+        return {}
+    if time.time() - CASA_CACHE["hora"] > 8 and not CASA_CACHE["trabajando"]:
+        CASA_CACHE["trabajando"] = True
+
+        def trabajo():
+            from concurrent.futures import ThreadPoolExecutor
+
+            def uno(n):
+                try:
+                    i = casa.estado(n)
+                    return n, (bool(i.get("relay_state", i.get("light_state", {}).get("on_off", 0))) if i else None)
+                except Exception:
+                    return n, None
+            try:
+                with ThreadPoolExecutor(8) as ex:
+                    CASA_CACHE["estados"] = dict(ex.map(uno, list(casa.DISPOSITIVOS)))
+            finally:
+                CASA_CACHE["hora"] = time.time()
+                CASA_CACHE["trabajando"] = False
+        threading.Thread(target=trabajo, daemon=True).start()
+    return CASA_CACHE["estados"]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _enviar(self, codigo, cuerpo, tipo="application/json"):
+        self.send_response(codigo)
+        texto = tipo.startswith("text/") or tipo in (
+            "application/json", "application/manifest+json", "application/javascript")
+        ct = tipo + "; charset=utf-8" if texto else tipo
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def _enviar_icono(self):
+        """Sirve un PNG icono-<numero>.png de esta carpeta (nombre validado)."""
+        nombre = os.path.basename(self.path.lstrip("/"))
+        ok = (nombre.startswith("icono-") and nombre.endswith(".png")
+              and nombre[6:-4].isdigit())
+        ruta = os.path.join(AQUI, nombre)
+        if ok and os.path.isfile(ruta):
+            with open(ruta, "rb") as f:
+                datos = f.read()
+            self._enviar(200, datos, "image/png")
+        else:
+            self._enviar(404, b"no encontrado", "text/plain")
+
+    def do_GET(self):
+        ruta = self.path.split("?", 1)[0]
+        # Android (el Echo) necesita HTTPS para usar micro y camara: lo mandamos al puerto seguro.
+        if (ruta in ("/", "/index.html") and self.server.server_address[1] == PUERTO
+                and "Android" in (self.headers.get("User-Agent") or "")
+                and os.path.isfile(os.path.join(AQUI, "nexo-cert.pem"))):
+            anfitrion = (self.headers.get("Host") or "").split(":")[0]
+            self.send_response(302)
+            self.send_header("Location", "https://nexo.casa:%d/" % PUERTO_HTTPS)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if ruta in ("/", "/index.html"):
+            self._enviar(200, PAGINA.encode("utf-8"), "text/html")
+        elif ruta == "/fotos/lista":
+            self._enviar(200, json.dumps(_lista_fotos()).encode("utf-8"))
+        elif ruta.startswith("/fotos/ver/"):
+            import urllib.parse
+            nom = urllib.parse.unquote(ruta[len("/fotos/ver/"):])
+            if nom in set(_lista_fotos()):
+                ruta_f = _ruta_foto(nom)
+                with open(ruta_f, "rb") as fh:
+                    self._enviar(200, fh.read(), "image/png" if nom.lower().endswith(".png") else "image/jpeg")
+            else:
+                self._enviar(404, b"no", "text/plain")
+        elif ruta == "/fondo/actual":
+            nom = _fondo_actual()
+            if nom and nom in set(_lista_fotos()):
+                with open(_ruta_foto(nom), "rb") as fh:
+                    self._enviar(200, fh.read(), "image/png" if nom.lower().endswith(".png") else "image/jpeg")
+            else:
+                self._enviar(404, b"sin fondo", "text/plain")
+        elif ruta == "/casa/estado":
+            self._enviar(200, json.dumps(_estados_casa()).encode("utf-8"))
+        elif ruta == "/pantalla/datos":
+            self._enviar(200, json.dumps(pantalla.datos()).encode("utf-8"))
+        elif ruta == "/camara/ver":
+            self._enviar(200, VISOR.encode("utf-8"), "text/html")
+        elif ruta == "/camara/capturas":
+            nombres = sorted(os.listdir(CAPTURAS), reverse=True)[:30] if os.path.isdir(CAPTURAS) else []
+            self._enviar(200, json.dumps(nombres).encode("utf-8"))
+        elif ruta.startswith("/camara/captura/"):
+            nom = ruta.rsplit("/", 1)[1]
+            ok = len(nom) == 19 and nom.endswith(".jpg") and nom[:8].isdigit() and nom[9:15].isdigit() and nom[8] == "-"
+            f = os.path.join(CAPTURAS, nom)
+            if ok and os.path.isfile(f):
+                with open(f, "rb") as fh:
+                    self._enviar(200, fh.read(), "image/jpeg")
+            else:
+                self._enviar(404, b"no", "text/plain")
+        elif ruta == "/camara/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=nexoframe")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            visto = -1
+            cam = _cam(_nombre_cam(self.path)) or ULTIMO_FRAME
+            try:
+                while True:
+                    with COND_FRAME:
+                        COND_FRAME.wait_for(lambda: cam["n"] != visto, timeout=20)
+                        datos, visto = cam["datos"], cam["n"]
+                    if not datos:
+                        continue
+                    self.wfile.write(b"--nexoframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(datos))
+                    self.wfile.write(datos)
+                    self.wfile.write(b"\r\n")
+                    self.wfile.flush()
+            except Exception:
+                pass
+        elif ruta == "/camara/foto":
+            cam = _cam(_nombre_cam(self.path)) or ULTIMO_FRAME
+            if cam["datos"]:
+                self._enviar(200, cam["datos"], "image/jpeg")
+            else:
+                self._enviar(404, b"sin imagen", "text/plain")
+        elif ruta == "/camara/lista":
+            import time
+            ahora = time.time()
+            vivas = [{"id": "echo", "nombre": "Echo", "edad": ahora - ULTIMO_FRAME["hora"]}]
+            vivas += [{"id": k, "nombre": k, "edad": ahora - v["hora"]} for k, v in OTRAS_CAMARAS.items()]
+            self._enviar(200, json.dumps(vivas).encode("utf-8"))
+        elif ruta == "/camara/emisor":
+            self._enviar(200, EMISOR.encode("utf-8"), "text/html")
+        elif ruta == "/nexo-ca.crt":
+            with open(os.path.join(AQUI, "nexo-ca.pem"), "rb") as fh:
+                self._enviar(200, fh.read(), "application/x-x509-ca-cert")
+        elif ruta == "/camara/estado":
+            import time
+            self._enviar(200, json.dumps({"hay": bool(ULTIMO_FRAME["datos"]), "luz": ULTIMO_FRAME.get("luz"),
+                                          "edad": time.time() - ULTIMO_FRAME["hora"]}).encode("utf-8"))
+        elif ruta == "/manifest.webmanifest":
+            self._enviar(200, MANIFEST.encode("utf-8"), "application/manifest+json")
+        elif ruta == "/sw.js":
+            self._enviar(200, SW_JS.encode("utf-8"), "application/javascript")
+        elif ruta.startswith("/icono-") and ruta.endswith(".png"):
+            self._enviar_icono()
+        else:
+            self._enviar(404, b"no encontrado", "text/plain")
+
+    def _oir(self):
+        """Audio (WAV 16 kHz) -> texto, con whisper.cpp local. El audio se borra al terminar."""
+        try:
+            largo = int(self.headers.get("Content-Length", 0))
+            if largo <= 0 or largo > 4 * 1024 * 1024:
+                raise ValueError("audio vacio o muy grande")
+            datos = self.rfile.read(largo)
+        except Exception:
+            self._enviar(400, b'{"error":"audio invalido"}')
+            return
+        if not WHISPER_BIN or not WHISPER_MODELO:
+            self._enviar(200, json.dumps(
+                {"error": "whisper no esta instalado en el iMac todavia"}).encode("utf-8"))
+            return
+        ruta = None
+        try:
+            fd, ruta = tempfile.mkstemp(suffix=".wav", dir=AQUI)
+            with os.fdopen(fd, "wb") as f:
+                f.write(datos)
+            res = subprocess.run(
+                [WHISPER_BIN, "-m", WHISPER_MODELO, "-f", ruta, "-t", "4", "-l", "es", "--prompt", "Nexo, enciende la luz de la escalera.",
+                 "-nt", "-np"],
+                capture_output=True, text=True, timeout=60,
+            )
+            texto = limpiar_texto_oido(res.stdout or "")
+            self._enviar(200, json.dumps({"texto": texto}).encode("utf-8"))
+        except Exception as e:
+            self._enviar(200, json.dumps({"error": str(e)}).encode("utf-8"))
+        finally:
+            if ruta and os.path.exists(ruta):
+                try:
+                    os.remove(ruta)
+                except OSError:
+                    pass
+
+    def do_POST(self):
+        if self.path == "/fondo":
+            try:
+                largo = int(self.headers.get("Content-Length", 0))
+                nom = (json.loads(self.rfile.read(largo) or b"{}").get("foto") or "").strip()
+                if nom and nom not in set(_lista_fotos()):
+                    raise ValueError("foto desconocida")
+                with open(RUTA_FONDO, "w", encoding="utf-8") as f:
+                    f.write(nom)
+                self._enviar(200, json.dumps({"ok": True, "quitado": not nom}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path == "/casa/toggle":
+            try:
+                largo = int(self.headers.get("Content-Length", 0))
+                nombre = (json.loads(self.rfile.read(largo) or b"{}").get("nombre") or "").strip()
+                est = _estados_casa().get(nombre)
+                if casa is None or nombre not in casa.DISPOSITIVOS:
+                    raise ValueError("aparato desconocido")
+                ok, info = (casa.apagar(nombre) if est else casa.encender(nombre))
+                if ok:
+                    CASA_CACHE["estados"][nombre] = not est
+                self._enviar(200, json.dumps({"ok": ok, "info": info, "prendido": (not est) if ok else est}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path.split("?", 1)[0] == "/camara/frame":
+            import time
+            try:
+                nombre = _nombre_cam(self.path)
+                largo = int(self.headers.get("Content-Length", 0))
+                if nombre != "echo" and len(OTRAS_CAMARAS) >= 8 and nombre not in OTRAS_CAMARAS:
+                    raise ValueError("demasiadas camaras")
+                if nombre != "echo":
+                    OTRAS_CAMARAS.setdefault(nombre, {"datos": None, "hora": 0.0, "n": 0})
+                    if largo > 0 and largo <= 2 * 1024 * 1024:
+                        datos = self.rfile.read(largo)
+                        with COND_FRAME:
+                            c = OTRAS_CAMARAS[nombre]
+                            c["datos"], c["hora"] = datos, time.time()
+                            c["n"] += 1
+                            COND_FRAME.notify_all()
+                    self._enviar(200, b"{}")
+                    return
+                if 0 < largo <= 2 * 1024 * 1024:
+                    datos = self.rfile.read(largo)
+                    with COND_FRAME:
+                        ULTIMO_FRAME["datos"] = datos
+                        ULTIMO_FRAME["hora"] = time.time()
+                        ULTIMO_FRAME["n"] += 1
+                        COND_FRAME.notify_all()
+                    try:
+                        ULTIMO_FRAME["luz"] = float(self.headers.get("x-luz", "0"))
+                    except ValueError:
+                        pass
+                    if self.headers.get("x-movimiento") == "1":
+                        guardar_alerta(ULTIMO_FRAME["datos"])
+            except Exception:
+                pass
+            self._enviar(200, b"{}")
+            return
+        if self.path == "/oir":
+            self._oir()
+            return
+        if self.path != "/preguntar":
+            self._enviar(404, b'{"error":"ruta desconocida"}')
+            return
+        try:
+            largo = int(self.headers.get("Content-Length", 0))
+            pedido = json.loads(self.rfile.read(largo) or b"{}")
+            texto = (pedido.get("texto") or "").strip()
+        except Exception:
+            self._enviar(400, b'{"error":"pedido invalido"}')
+            return
+
+        if not texto:
+            self._enviar(200, b'{"error":"no escribiste nada"}')
+            return
+        if not os.path.exists(CLAUDE_BIN) and not shutil.which("claude"):
+            key = leer_valor("CLAUDE_KEY")
+            if not key or key == "PEGA_AQUI":
+                self._enviar(200, json.dumps(
+                    {"error": "No encuentro 'claude' en el iMac ni una llave en llaves.txt"}
+                ).encode("utf-8"))
+                return
+        try:
+            resp = preguntar_a_nexo(texto)
+            self._enviar(200, json.dumps({"respuesta": resp}).encode("utf-8"))
+        except Exception as e:
+            self._enviar(200, json.dumps({"error": str(e)}).encode("utf-8"))
+
+    def log_message(self, *a):
+        pass  # sin ruido en la terminal
+
+
+def _servidor_https():
+    """HTTPS con certificado propio (puerto 5152): el micro y la camara del Echo lo exigen."""
+    import ssl, threading
+    cert = os.path.join(AQUI, "nexo-cert.pem")
+    llave = os.path.join(AQUI, "nexo-key.pem")
+    if not (os.path.isfile(cert) and os.path.isfile(llave)):
+        return
+    try:
+        s = ThreadingHTTPServer(("0.0.0.0", PUERTO_HTTPS), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, llave)
+        s.socket = ctx.wrap_socket(s.socket, server_side=True)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    except Exception as e:
+        print("  (HTTPS no arranco: %s)" % e)
+
+
+def main():
+    import threading
+    threading.Thread(target=_brillo_automatico, daemon=True).start()
+    _servidor_https()
+    srv = ThreadingHTTPServer(("0.0.0.0", PUERTO), Handler)
+    print("\n  NEXO despierto. El cerebro esta corriendo en el iMac.")
+    print("  En este iMac abrelo en:  http://localhost:%d" % PUERTO)
+    print("  En el Echo (misma red):  http://LA-IP-DEL-IMAC:%d" % PUERTO)
+    print("  Para apagarlo: cierra esta ventana o pulsa Control-C.\n")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n  Nexo se fue a dormir. Hasta luego, patron.\n")
+
+
+if __name__ == "__main__":
+    main()

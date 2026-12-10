@@ -1,0 +1,8 @@
+# Copia este archivo como llaves.txt y llena lo tuyo. llaves.txt NUNCA se sube a GitHub.
+NOMBRE = "Tu nombre"
+# Token gratis de Claude: ejecuta `claude setup-token` y pega el resultado.
+CLAUDE_TOKEN = "PEGA_AQUI"
+# Opcional: ruta de adb si no esta en el PATH (para el brillo automatico del Echo)
+ADB_RUTA = ""
+# Opcional: calendarios por enlace ICS (el calendario de la app Calendario de macOS ya se lee solo)
+CALENDARIO_ICS = ""
