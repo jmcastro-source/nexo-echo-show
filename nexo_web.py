@@ -411,10 +411,50 @@ def _norm(t):
 _HORAS = ["doce", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once"]
 
 
+TAREAS = []          # [{id, texto, estado, resultado, hora}]
+CARPETA_TAREAS = os.path.expanduser("~/Nexo-Tareas")
+
+
+def _tarea_correr(t):
+    """Claude trabaja solo, con permisos CHICOS: lee, busca en internet y escribe SOLO en ~/Nexo-Tareas.
+    No ejecuta comandos ni toca otras carpetas."""
+    os.makedirs(CARPETA_TAREAS, exist_ok=True)
+    entorno = os.environ.copy()
+    token = leer_valor("CLAUDE_TOKEN")
+    if token and token != "PEGA_AQUI":
+        entorno["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    orden = ("Eres el ayudante de una persona (puede tener TDAH): haz esta tarea y responde en espanol sencillo, "
+             "en 3 frases como maximo. Si creas archivos, guardalos en esta carpeta. Tarea: " + t["texto"])
+    try:
+        r = subprocess.run(
+            [CLAUDE_BIN, "-p", orden, "--model", "sonnet", "--permission-mode", "dontAsk",
+             "--allowedTools", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "Write", "Edit"],
+            capture_output=True, text=True, timeout=600, env=entorno, cwd=CARPETA_TAREAS)
+        t["resultado"] = (r.stdout or r.stderr or "Sin respuesta").strip()[:1500]
+        t["estado"] = "lista" if r.returncode == 0 else "fallo"
+    except Exception as e:
+        t["resultado"] = str(e)[:300]
+        t["estado"] = "fallo"
+    _tlog("tarea %s -> %s" % (t["id"], t["estado"]))
+
+
+def _tarea_nueva(texto):
+    import threading
+    t = {"id": len(TAREAS) + 1, "texto": texto[:500], "estado": "trabajando", "resultado": "", "hora": time.strftime("%H:%M")}
+    TAREAS.append(t)
+    del TAREAS[:-20]
+    threading.Thread(target=_tarea_correr, args=(t,), daemon=True).start()
+    return t
+
+
 def _rapido(texto):
     """Respuestas al instante (como Alexa), sin pasar por el cerebro lento. Devuelve texto o None."""
     import time as _t
     n = _norm(texto)
+    m_t = re.match(r"^(?:nexo[ ,]*)?(?:dile a claude|pidele a claude|pidele a la computadora|dile a la computadora|haz en la computadora|encargate de)\s+(?:que\s+)?(.{4,})$", n)
+    if m_t:
+        _tarea_nueva(m_t.group(1))
+        return "Listo, lo estoy haciendo en la computadora. Cuando termine lo veras en Nexo Control."
     if re.search(r"\bque (?:hora|ora|ola|la|hola)? ?es\b|\bla hora\b", n):
         h, m = int(_t.strftime("%H")), int(_t.strftime("%M"))
         h12 = h % 12
@@ -1310,7 +1350,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v33';
+const CACHE = 'nexo-v34';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1765,6 +1805,8 @@ class Handler(BaseHTTPRequestHandler):
             self._enviar(200, PAGINA_CONTROL.encode("utf-8"), "text/html; charset=utf-8")
         elif ruta == "/control/estado":
             self._enviar(200, json.dumps(_estado_echo()).encode("utf-8"))
+        elif ruta == "/tareas":
+            self._enviar(200, json.dumps({"tareas": TAREAS[::-1]}).encode("utf-8"))
         elif ruta == "/enviar":
             self._enviar(200, PAGINA_ENVIAR.encode("utf-8"), "text/html; charset=utf-8")
         elif ruta == "/aplauso-pico":
@@ -1918,6 +1960,16 @@ class Handler(BaseHTTPRequestHandler):
                 largo = min(int(self.headers.get("Content-Length", 0)), 2000)
                 acc = json.loads(self.rfile.read(largo) or b"{}").get("accion", "")
                 self._enviar(200, json.dumps({"ok": True, "info": _control_echo(acc)}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path == "/tarea":
+            try:
+                largo = min(int(self.headers.get("Content-Length", 0)), 4000)
+                tx = (json.loads(self.rfile.read(largo) or b"{}").get("texto") or "").strip()
+                if len(tx) < 4:
+                    raise ValueError("escribe la tarea")
+                self._enviar(200, json.dumps({"ok": True, "tarea": _tarea_nueva(tx)}).encode("utf-8"))
             except Exception as e:
                 self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
             return

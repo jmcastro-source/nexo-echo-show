@@ -128,6 +128,9 @@ Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a 
 - **Nexo** (host/pantalla): convierte un celular o iPad viejito en una pantalla de Nexo.
 - **Nexo Control** (iPhone, iPad y Mac): controla tu casa: hablar con Nexo, luces, el Echo, tu Mac y una lista de tus aparatos con pantalla. Archivos: `Nexo-Control.ipa` (sin firmar) y `Nexo-Control-Mac.zip` en la Release.
 
+## Tareas en la computadora
+Di «Nexo, dile a Claude que …» o usa la pestaña Tareas de Nexo Control. Claude trabaja solo en el Mac con permisos chicos: lee, busca en internet y escribe **solo en `~/Nexo-Tareas`**; no ejecuta comandos ni toca otras carpetas. El resultado aparece en la app.
+
 ## Control desde el celular
 Abre `http://<IP-del-Mac>:5151/control` en el iPhone (y «Añadir a pantalla de inicio»). Ahí puedes hablarle a Nexo escribiendo, abrir home view/ajustes en el Echo, subir/bajar brillo y volumen, y reabrir Nexo si el Echo se salió a Android.
 

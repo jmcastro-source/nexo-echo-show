@@ -40,6 +40,7 @@ struct Raiz: View {
                 Casa(api: Api(base: direccion)).tabItem { Label("Casa", systemImage: "lightbulb") }
                 EchoVista(api: Api(base: direccion)).tabItem { Label("Echo", systemImage: "display") }
                 MacVista(api: Api(base: direccion)).tabItem { Label("Mac", systemImage: "desktopcomputer") }
+                Tareas(api: Api(base: direccion)).tabItem { Label("Tareas", systemImage: "checklist") }
                 Pantallas().tabItem { Label("Pantallas", systemImage: "tv") }
                 Ajustes(direccion: $direccion).tabItem { Label("Ajustes", systemImage: "gearshape") }
             }
@@ -192,5 +193,43 @@ struct Ajustes: View {
             Text("Cerebro: \(direccion)")
             Button("Cambiar dirección") { direccion = "" }
         }.padding()
+    }
+}
+
+struct Tarea: Identifiable { let id: Int; let texto: String; let estado: String; let resultado: String; let hora: String }
+
+struct Tareas: View {
+    let api: Api
+    @State private var texto = ""
+    @State private var lista: [Tarea] = []
+    var body: some View {
+        NavigationView {
+            List {
+                Section("Pídele algo a la computadora") {
+                    TextField("Ej. busca recetas de arroz y guárdalas", text: $texto)
+                    Button("Mandar tarea") {
+                        Task { _ = await api.post("/tarea", ["texto": texto]); texto = ""; cargar() }
+                    }.disabled(texto.count < 4)
+                }
+                Section("Tareas") {
+                    ForEach(lista) { t in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(t.hora) · \(t.estado == "trabajando" ? "⏳ trabajando" : t.estado == "lista" ? "✅ lista" : "⚠️ falló")").font(.caption)
+                            Text(t.texto).font(.headline)
+                            if !t.resultado.isEmpty { Text(t.resultado).foregroundColor(.secondary) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Tareas")
+            .toolbar { Button("Actualizar") { cargar() } }
+        }.onAppear(perform: cargar)
+    }
+    func cargar() {
+        Task {
+            let j = await api.get("/tareas")
+            let arr = (j?["tareas"] as? [[String: Any]]) ?? []
+            lista = arr.map { Tarea(id: ($0["id"] as? Int) ?? 0, texto: ($0["texto"] as? String) ?? "", estado: ($0["estado"] as? String) ?? "", resultado: ($0["resultado"] as? String) ?? "", hora: ($0["hora"] as? String) ?? "") }
+        }
     }
 }
