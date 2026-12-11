@@ -39,10 +39,9 @@ struct Raiz: View {
                 Hablar(api: Api(base: direccion)).tabItem { Label("Hablar", systemImage: "bubble.left") }
                 Casa(api: Api(base: direccion)).tabItem { Label("Casa", systemImage: "lightbulb") }
                 EchoVista(api: Api(base: direccion)).tabItem { Label("Echo", systemImage: "display") }
-                MacVista(api: Api(base: direccion)).tabItem { Label("Mac", systemImage: "desktopcomputer") }
                 Tareas(api: Api(base: direccion)).tabItem { Label("Tareas", systemImage: "checklist") }
-                Pantallas().tabItem { Label("Pantallas", systemImage: "tv") }
-                Ajustes(direccion: $direccion).tabItem { Label("Ajustes", systemImage: "gearshape") }
+                Pantallas(api: Api(base: direccion)).tabItem { Label("Pantallas", systemImage: "tv") }
+                Ajustes(direccion: $direccion, api: Api(base: direccion)).tabItem { Label("Ajustes", systemImage: "gearshape") }
             }
         }
     }
@@ -142,12 +141,19 @@ struct EchoVista: View {
 struct MacVista: View {
     let api: Api
     @State private var respuesta = ""
+    @State private var quiero = ""
     let ordenes = [("Subir volumen", "sube el volumen"), ("Bajar volumen", "baja el volumen"), ("Silenciar", "silencia el mac"),
                    ("Apagar pantalla", "apaga la pantalla del mac"), ("Captura de pantalla", "toma una captura de pantalla"),
                    ("Qué apps hay abiertas", "qué apps tengo abiertas"), ("Pausar música", "pausa la música")]
     var body: some View {
         VStack(spacing: 10) {
-            Text("Tu Mac").font(.title2)
+            Text("Tu iMac").font(.title2)
+            Text("¿Qué quieres hacer en tu iMac?").foregroundColor(.secondary)
+            TextField("Ej. busca recetas de arroz y guárdalas", text: $quiero).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+            Button("Hacerlo") { Task { let j = await api.post("/tarea", ["texto": quiero]); respuesta = (j?["ok"] as? Bool) == true ? "Listo, lo está haciendo. Míralo en Tareas." : ((j?["info"] as? String) ?? "No pude"); quiero = "" } }
+                .disabled(quiero.count < 4)
+            Divider().frame(maxWidth: 320)
+            Text("Cosas rápidas").font(.footnote).foregroundColor(.secondary)
             ForEach(ordenes, id: \.0) { o in
                 Button(o.0) { Task { let j = await api.post("/preguntar", ["texto": o.1]); respuesta = (j?["respuesta"] as? String) ?? (j?["error"] as? String) ?? "" } }
                     .frame(maxWidth: 320)
@@ -161,6 +167,7 @@ struct MacVista: View {
 struct Pantalla: Codable, Identifiable { var id = UUID(); var nombre: String; var url: String }
 
 struct Pantallas: View {
+    let api: Api
     @AppStorage("pantallas") private var guardado = "[]"
     @State private var nombre = ""
     @State private var url = ""
@@ -170,7 +177,10 @@ struct Pantallas: View {
     var body: some View {
         NavigationView {
             List {
-                Section("Tus aparatos con pantalla (TV, refri, computadora…)") {
+                Section("Mis dispositivos") {
+                    NavigationLink(destination: MacVista(api: api)) { Label("iMac", systemImage: "desktopcomputer") }
+                }
+                Section("Otros aparatos con pantalla (TV, refri…)") {
                     ForEach(lista) { p in
                         Button(p.nombre) { if let u = URL(string: p.url) { abrir(u) } }
                     }.onDelete { i in var l = lista; l.remove(atOffsets: i); guardar(l) }
@@ -188,10 +198,22 @@ struct Pantallas: View {
 
 struct Ajustes: View {
     @Binding var direccion: String
+    let api: Api
+    @AppStorage("llamarme") private var nombre = ""
+    @State private var info = ""
     var body: some View {
         VStack(spacing: 14) {
             Text("Cerebro: \(direccion)")
             Button("Cambiar dirección") { direccion = "" }
+            Divider()
+            Text("Que Nexo te llame cuando termine una tarea").font(.headline)
+            Text("Escribe tu nombre tal como está en Contactos del Mac. Solo llama a esa persona, por FaceTime audio. Déjalo vacío para no recibir llamadas.")
+                .font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
+            TextField("Tu nombre en Contactos", text: $nombre).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+            Button("Guardar") { Task { let j = await api.post("/llamarme", ["nombre": nombre]); info = (j?["info"] as? String) ?? "No pude guardar" } }
+            Button("Probar llamada ahora") { Task { let j = await api.post("/llamarme", ["nombre": nombre, "probar": true]); info = (j?["info"] as? String) ?? "No pude" } }.disabled(nombre.isEmpty)
+            Text(info).foregroundColor(.secondary)
+            Spacer()
         }.padding()
     }
 }

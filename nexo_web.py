@@ -415,6 +415,20 @@ TAREAS = []          # [{id, texto, estado, resultado, hora}]
 CARPETA_TAREAS = os.path.expanduser("~/Nexo-Tareas")
 
 
+def _llamar_aviso(texto_aviso=""):
+    """Si TU lo activaste (nombre en Ajustes de Nexo Control), llama SOLO a esa persona por FaceTime audio."""
+    try:
+        nombre = (pantalla.ajustes().get("llamarme") or "").strip()
+        if not nombre:
+            return "sin nombre"
+        r = mensajes.preparar_llamada(nombre, video=False)
+        if not r.startswith("Voy a llamar"):
+            return r
+        return mensajes.enviar_pendiente()
+    except Exception as e:
+        return "error: " + str(e)[:100]
+
+
 def _tarea_correr(t):
     """Claude trabaja solo, con permisos CHICOS: lee, busca en internet y escribe SOLO en ~/Nexo-Tareas.
     No ejecuta comandos ni toca otras carpetas."""
@@ -435,7 +449,7 @@ def _tarea_correr(t):
     except Exception as e:
         t["resultado"] = str(e)[:300]
         t["estado"] = "fallo"
-    _tlog("tarea %s -> %s" % (t["id"], t["estado"]))
+    _tlog("tarea %s -> %s | llamada: %s" % (t["id"], t["estado"], _llamar_aviso()))
 
 
 def _tarea_nueva(texto):
@@ -1350,7 +1364,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v34';
+const CACHE = 'nexo-v35';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1970,6 +1984,16 @@ class Handler(BaseHTTPRequestHandler):
                 if len(tx) < 4:
                     raise ValueError("escribe la tarea")
                 self._enviar(200, json.dumps({"ok": True, "tarea": _tarea_nueva(tx)}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path == "/llamarme":
+            try:
+                largo = min(int(self.headers.get("Content-Length", 0)), 1000)
+                c = json.loads(self.rfile.read(largo) or b"{}")
+                pantalla.guardar_ajustes({"llamarme": c.get("nombre", "")})
+                info = _llamar_aviso() if c.get("probar") else "Guardado."
+                self._enviar(200, json.dumps({"ok": True, "info": info}).encode("utf-8"))
             except Exception as e:
                 self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
             return

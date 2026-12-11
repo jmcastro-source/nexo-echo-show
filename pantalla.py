@@ -80,6 +80,8 @@ def guardar_ajustes(nuevos):
         a["pais"] = nuevos["pais"].upper()
     if isinstance(nuevos.get("cuarto"), list):
         a["cuarto"] = [str(x)[:40] for x in nuevos["cuarto"]][:12]
+    if isinstance(nuevos.get("llamarme"), str):
+        a["llamarme"] = nuevos["llamarme"].strip()[:40]
     if nuevos.get("tdah") in ("si", "no", "nd"):
         a["tdah"] = nuevos["tdah"]
     if isinstance(nuevos.get("voz"), str):
