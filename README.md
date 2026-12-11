@@ -23,13 +23,18 @@ Para que te funcione igual que a mí, usa el mismo software: LineageOS 18.1 en u
 | Función | Cómo |
 |---|---|
 | Hablar con "Nexo" | El Echo graba frases cortas → tu Mac las pasa a texto con **whisper.cpp** → el cerebro responde |
-| Cerebro | `claude` (Claude Code, con tu propia cuenta) o una llave de API |
+| Cerebro | `claude` (Claude Code, con tu propia cuenta) o una llave de API; si `claude` llega a su límite, pasa a ChatGPT (`codex`) |
 | Casa | Luces/enchufes **TP-Link Kasa** (agrega los tuyos en `dispositivos.json`) |
-| Modo noche | Pantalla oscura con hora, calendario y recordatorios cuando la cámara ve poca luz |
-| Caras (como HomeView) | Reloj · Fotos · Calendario · Casa · Cámara; deslizas de lado; arriba = apps |
+| Modo noche | Pantalla oscura con hora, calendario y recordatorios cuando la cámara ve poca luz (con el asistente configurado, la pantalla queda siempre activa) |
+| Caras (como HomeView) | Reloj · Fotos · Calendario · Casa · Cámara · Enviado desde tu iPhone; deslizas de lado; arriba = apps |
 | Cámara | Video casi en vivo `/camara/ver`, aviso por movimiento, varias cámaras |
 | Calendario / Recordatorios | Se leen de las apps de tu Mac |
 | iMessage / FaceTime | Con confirmación ("¿lo envío?") antes de actuar |
+| Música | Apple Music por voz: "pon mi playlist de…" |
+| Control del Mac | Volumen, silencio, apagar pantalla, cerrar apps (no las protegidas), buscar en Google |
+| Nexo Control | App para iPhone, iPad y Mac: hablar, luces, Echo, iMac y tus aparatos con pantalla |
+| Tareas en el Mac | "Nexo, dile a Claude que…": trabaja con permisos chicos (solo `~/Nexo-Tareas`) |
+| Llamada al terminar | Si lo activas, el Mac te llama por FaceTime audio cuando una tarea termina |
 
 ## Instalar paso por paso
 
