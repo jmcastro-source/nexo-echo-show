@@ -124,6 +124,10 @@ Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a 
 ## Control del Mac por voz
 "Nexo, sube/baja el volumen", "volumen al 40", "silencia", "apaga la pantalla", "abre Safari", "cierra Safari", "qué apps tengo abiertas", "busca recetas de arroz", "toma una captura". Es seguro a propósito: **nunca** apaga, reinicia ni borra nada, y no cierra Finder, Claude, ChatGPT ni Ajustes del Sistema.
 
+## Dos tipos de app
+- **Nexo** (host/pantalla): convierte un celular o iPad viejito en una pantalla de Nexo.
+- **Nexo Control** (iPhone, iPad y Mac): controla tu casa: hablar con Nexo, luces, el Echo, tu Mac y una lista de tus aparatos con pantalla. Archivos: `Nexo-Control.ipa` (sin firmar) y `Nexo-Control-Mac.zip` en la Release.
+
 ## Control desde el celular
 Abre `http://<IP-del-Mac>:5151/control` en el iPhone (y «Añadir a pantalla de inicio»). Ahí puedes hablarle a Nexo escribiendo, abrir home view/ajustes en el Echo, subir/bajar brillo y volumen, y reabrir Nexo si el Echo se salió a Android.
 

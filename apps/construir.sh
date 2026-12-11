@@ -77,6 +77,21 @@ plist "Nexo" "casa.nexo.app" "Nexo" '<key>MinimumOSVersion</key><string>14.0</st
 cp "$ICONO" "$PAY/AppIcon60x60@2x.png" 2>/dev/null || true
 ( cd "$T" && zip -qr "$SAL/Nexo.ipa" Payload )
 
+# ---------- Nexo Control (Mac universal + iPhone/iPad .ipa) ----------
+CTL="$SAL/Nexo Control.app"; mkdir -p "$CTL/Contents/MacOS" "$CTL/Contents/Resources"
+for a in arm64 x86_64; do
+  swiftc -parse-as-library -O -target $a-apple-macos12.0 fuente/NexoControl.swift -o "$T/Ctl-$a"
+done
+lipo -create "$T/Ctl-arm64" "$T/Ctl-x86_64" -output "$CTL/Contents/MacOS/NexoControl"
+plist "Nexo Control" "casa.nexo.control" "NexoControl" '<key>LSMinimumSystemVersion</key><string>12.0</string><key>NSHighResolutionCapable</key><true/>' > "$CTL/Contents/Info.plist"
+cp "$T/Nexo.icns" "$CTL/Contents/Resources/Nexo.icns"
+codesign --force --deep -s - "$CTL"
+PAYC="$T/PayloadC/Payload/Nexo Control.app"; mkdir -p "$PAYC"
+swiftc -parse-as-library -O -sdk "$SDK" -target arm64-apple-ios15.0 fuente/NexoControl.swift -o "$PAYC/NexoControl"
+plist "Nexo Control" "casa.nexo.control" "NexoControl" '<key>MinimumOSVersion</key><string>15.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array><key>UILaunchScreen</key><dict/><key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array><key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>' > "$PAYC/Info.plist"
+cp "$ICONO" "$PAYC/AppIcon60x60@2x.png" 2>/dev/null || true
+( cd "$T/PayloadC" && zip -qr "$SAL/Nexo-Control.ipa" Payload )
+
 # ---------- zips para GitHub Releases ----------
-( cd "$SAL" && ditto -c -k --keepParent Nexo.app Nexo-Mac.zip && ditto -c -k --keepParent "Nexo Cerebro.app" Nexo-Cerebro-Mac.zip )
+( cd "$SAL" && ditto -c -k --keepParent Nexo.app Nexo-Mac.zip && ditto -c -k --keepParent "Nexo Cerebro.app" Nexo-Cerebro-Mac.zip && ditto -c -k --keepParent "Nexo Control.app" Nexo-Control-Mac.zip )
 rm -rf "$T"; echo "Listo en $SAL"; ls -la "$SAL"
