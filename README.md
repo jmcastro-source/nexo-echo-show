@@ -124,6 +124,9 @@ Nexo usa primero **Claude** (tu suscripción, vía `claude`). Si Claude llega a 
 ## Control del Mac por voz
 "Nexo, sube/baja el volumen", "volumen al 40", "silencia", "apaga la pantalla", "abre Safari", "cierra Safari", "qué apps tengo abiertas", "busca recetas de arroz", "toma una captura". Es seguro a propósito: **nunca** apaga, reinicia ni borra nada, y no cierra Finder, Claude, ChatGPT ni Ajustes del Sistema.
 
+## Pantalla siempre activa
+Con el asistente configurado, la pantalla nunca entra en modo noche ni se apaga: siempre muestra el home view.
+
 ## Doble aplauso (desactivado)
 Está apagado por defecto; para reactivarlo, quita el comentario de `detectarAplauso(datos, ms);` en `nexo_web.py`.
 

@@ -1000,6 +1000,12 @@ function decidirNoche() {
   else if (panel.forzado === 'dia') on = false;
   else on = nocheAuto;
   if (ahora < despiertoHasta) on = false;
+  // Siempre activo: con el asistente configurado, nunca se apaga ni se pone en modo noche
+  if (panel.ajustes && panel.ajustes.configurado) {
+    on = false;
+    const c = document.getElementById('caras');
+    if (c && !c.classList.contains('on') && window.entrarHomeView && ahora - (window.ultimoVolver || 0) > 5000) { window.ultimoVolver = ahora; window.entrarHomeView(); }
+  }
   if (on) pintarNoche();
   noche.classList.toggle('on', on);
 }
@@ -1304,7 +1310,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v31';
+const CACHE = 'nexo-v32';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
