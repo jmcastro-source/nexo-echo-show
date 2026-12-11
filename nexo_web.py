@@ -924,7 +924,7 @@ function dichoDeOido(dicho) {
         nodo = ctxAudio.createScriptProcessor(4096, 1, 1);
         nodo.onaudioprocess = ev => {
           const datos = ev.inputBuffer.getChannelData(0), ms = datos.length / ctxAudio.sampleRate * 1000;
-          detectarAplauso(datos, ms);
+          // detectarAplauso(datos, ms); (desactivado a pedido del dueño)
           if (!escuchaActiva || procesando || hablando || transcribiendo) {
             trozos = []; hayVoz = false; silencioMs = 0; vozMs = 0; return;
           }
@@ -1304,7 +1304,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v30';
+const CACHE = 'nexo-v31';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
