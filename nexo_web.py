@@ -1310,7 +1310,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v32';
+const CACHE = 'nexo-v33';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1613,6 +1613,76 @@ def _voz_a_wav(texto, voz):
         shutil.rmtree(tmpd, ignore_errors=True)
 
 
+def _adb_out(*args, t=10):
+    if not ADB or not os.path.isfile(ADB):
+        return None
+    try:
+        r = subprocess.run([ADB] + list(args), timeout=t, capture_output=True, text=True)
+        return r.stdout
+    except Exception:
+        return None
+
+
+def _estado_echo():
+    o = _adb_out("shell", "dumpsys", "window")
+    if o is None:
+        return {"conectado": False, "app": ""}
+    m = re.search(r"mCurrentFocus=Window\{[^ ]+ u0 ([^/ }]+)", o)
+    app = m.group(1) if m else ""
+    return {"conectado": True, "app": app, "nexo": app == "uk.nktnet.webviewkiosk"}
+
+
+def _control_echo(accion):
+    """Botones de la app del celular: solo cosas seguras del Echo."""
+    if accion == "recargar" or accion == "abrir_nexo":
+        _adb_out("shell", "monkey", "-p", "uk.nktnet.webviewkiosk", "-c", "android.intent.category.LAUNCHER", "1")
+        return "Abrí Nexo en el Echo."
+    if accion == "homeview":
+        pantalla.AVISOS.append("homeview"); return "Home view en el Echo."
+    if accion == "ajustes":
+        pantalla.AVISOS.append("abrir_ajustes"); return "Ajustes abiertos en el Echo."
+    if accion in ("brillo_mas", "brillo_menos"):
+        o = _adb_out("shell", "settings", "get", "system", "screen_brightness") or "128"
+        try: n = int(o.strip())
+        except Exception: n = 128
+        n = max(10, min(255, n + (40 if accion == "brillo_mas" else -40)))
+        _adb_out("shell", "settings", "put", "system", "screen_brightness_mode", "0")
+        _adb_out("shell", "settings", "put", "system", "screen_brightness", str(n))
+        return "Brillo %d%%." % round(n * 100 / 255)
+    if accion in ("vol_mas", "vol_menos"):
+        _adb_out("shell", "input", "keyevent", "KEYCODE_VOLUME_UP" if accion == "vol_mas" else "KEYCODE_VOLUME_DOWN")
+        return "Volumen del Echo cambiado."
+    raise ValueError("acción desconocida")
+
+
+PAGINA_CONTROL = '''<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control de Nexo</title><style>body{font-family:-apple-system,sans-serif;background:#05080c;color:#cfeee8;margin:0;padding:18px}
+h1{color:#35e0c0;font-weight:300;font-size:26px;margin:0 0 6px}#est{font-size:16px;margin-bottom:14px;color:#8fb}
+input{width:100%;box-sizing:border-box;font-size:19px;padding:13px;background:#0b1a18;color:#cfeee8;border:1px solid #1d4a43;border-radius:12px}
+button{font-size:18px;padding:14px 8px;border:0;border-radius:14px;background:#35e0c0;color:#03120f}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.g button.o{background:#12332e;color:#cfeee8}
+#r{margin-top:14px;font-size:18px;line-height:1.4;white-space:pre-wrap;color:#cfeee8}</style></head><body>
+<h1>Control de Nexo</h1><div id="est">Mirando el Echo…</div>
+<input id="t" placeholder="Dile algo a Nexo…" enterkeyhint="send">
+<div class="g"><button onclick="decir()" style="grid-column:1/3">Mandar</button>
+<button class="o" onclick="ec('homeview')">Home view</button><button class="o" onclick="ec('ajustes')">Ajustes</button>
+<button class="o" onclick="ec('brillo_menos')">Brillo −</button><button class="o" onclick="ec('brillo_mas')">Brillo +</button>
+<button class="o" onclick="ec('vol_menos')">Volumen −</button><button class="o" onclick="ec('vol_mas')">Volumen +</button>
+<button class="o" onclick="ec('recargar')" style="grid-column:1/3">Abrir Nexo en el Echo</button>
+<button class="o" onclick="rap('pausa la música')">Pausa música</button><button class="o" onclick="rap('qué hora es')">Qué hora es</button></div>
+<div id="r"></div><script>
+const r=document.getElementById('r');
+async function post(u,o){const x=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)});return x.json();}
+async function decir(){const t=document.getElementById('t').value.trim();if(!t)return;r.textContent='Pensando…';
+ try{const j=await post('/preguntar',{texto:t});r.textContent=j.respuesta||j.error||'';document.getElementById('t').value='';}catch(e){r.textContent='No pude hablar con Nexo.';}}
+function rap(t){document.getElementById('t').value=t;decir();}
+async function ec(a){r.textContent='…';try{const j=await post('/control/echo',{accion:a});r.textContent=j.info||'';est();}catch(e){r.textContent='No pude.';}}
+async function est(){try{const j=await (await fetch('/control/estado')).json();
+ document.getElementById('est').textContent=!j.conectado?'Echo: sin conexión (adb)':(j.nexo?'Echo: Nexo activo ✅':'Echo: en Android, toca “Abrir Nexo”');}catch(e){}}
+document.getElementById('t').addEventListener('keydown',e=>{if(e.key==='Enter')decir();});
+est();setInterval(est,15000);
+</script></body></html>'''
+
 PAGINA_ENVIAR = '''<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Enviar al Echo</title><style>body{font-family:-apple-system,sans-serif;background:#05080c;color:#cfeee8;margin:0;padding:18px}
 h1{color:#35e0c0;font-weight:300;font-size:26px}label{display:block;margin-top:14px;font-size:17px}
@@ -1691,6 +1761,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._enviar(200, fh.read(), "image/png" if nom.lower().endswith(".png") else "image/jpeg")
             else:
                 self._enviar(404, b"no", "text/plain")
+        elif ruta == "/control":
+            self._enviar(200, PAGINA_CONTROL.encode("utf-8"), "text/html; charset=utf-8")
+        elif ruta == "/control/estado":
+            self._enviar(200, json.dumps(_estado_echo()).encode("utf-8"))
         elif ruta == "/enviar":
             self._enviar(200, PAGINA_ENVIAR.encode("utf-8"), "text/html; charset=utf-8")
         elif ruta == "/aplauso-pico":
@@ -1836,6 +1910,14 @@ class Handler(BaseHTTPRequestHandler):
                 it = pantalla.guardar_buzon(c.get("titulo"), c.get("texto"), c.get("url"), c.get("tipo"))
                 mac = it["tipo"] == "musica" and _enviar_a_mac(it["url"])
                 self._enviar(200, json.dumps({"ok": True, "mac": bool(mac)}).encode("utf-8"))
+            except Exception as e:
+                self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
+            return
+        if self.path == "/control/echo":
+            try:
+                largo = min(int(self.headers.get("Content-Length", 0)), 2000)
+                acc = json.loads(self.rfile.read(largo) or b"{}").get("accion", "")
+                self._enviar(200, json.dumps({"ok": True, "info": _control_echo(acc)}).encode("utf-8"))
             except Exception as e:
                 self._enviar(200, json.dumps({"ok": False, "info": str(e)}).encode("utf-8"))
             return
