@@ -1364,7 +1364,7 @@ MANIFEST = json.dumps({
 # El service worker guarda la "cascara" (para que la app abra aunque el iMac
 # tarde un segundo), pero el cerebro (/preguntar) SIEMPRE va en vivo.
 SW_JS = """
-const CACHE = 'nexo-v35';
+const CACHE = 'nexo-v36';
 const SHELL = ['/', '/icono-192.png', '/icono-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){return c.addAll(SHELL);}).then(function(){return self.skipWaiting();}));
@@ -1679,11 +1679,28 @@ def _adb_out(*args, t=10):
 
 def _estado_echo():
     o = _adb_out("shell", "dumpsys", "window")
-    if o is None:
+    if not o:
         return {"conectado": False, "app": ""}
     m = re.search(r"mCurrentFocus=Window\{[^ ]+ u0 ([^/ }]+)", o)
     app = m.group(1) if m else ""
     return {"conectado": True, "app": app, "nexo": app == "uk.nktnet.webviewkiosk"}
+
+
+def _desbloquear_kiosco():
+    """Abre el panel de Webview Kiosk (dejar apretado Atras) y toca "Unlock"."""
+    if "LockTaskModeState=NONE" in (_adb_out("shell", "dumpsys", "activity", "activities") or ""):
+        return
+    _adb_out("shell", "input", "keyevent", "--longpress", "KEYCODE_BACK")
+    time.sleep(2)
+    _adb_out("shell", "input", "swipe", "480", "380", "480", "100", "300")
+    time.sleep(1)
+    _adb_out("shell", "uiautomator", "dump", "/sdcard/u.xml", t=20)
+    x = _adb_out("shell", "cat", "/sdcard/u.xml") or ""
+    m = re.search(r'text="Unlock"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    if m:
+        a, b, c, d = map(int, m.groups())
+        _adb_out("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+        time.sleep(2)
 
 
 def _control_echo(accion):
@@ -1691,6 +1708,16 @@ def _control_echo(accion):
     if accion == "recargar" or accion == "abrir_nexo":
         _adb_out("shell", "monkey", "-p", "uk.nktnet.webviewkiosk", "-c", "android.intent.category.LAUNCHER", "1")
         return "Abrí Nexo en el Echo."
+    if accion == "bluetooth":
+        if not _estado_echo()["conectado"]:
+            raise ValueError("No veo el Echo: conecta su cable al Mac.")
+        _adb_out("shell", "svc", "bluetooth", "enable")
+        _desbloquear_kiosco()
+        _adb_out("shell", "am", "start", "-a", "android.settings.BLUETOOTH_SETTINGS")
+        time.sleep(3)
+        if not _estado_echo().get("app", "").startswith("com.android.settings"):
+            return "No pude abrir Bluetooth en el Echo."
+        return "Abrí Bluetooth en el Echo. Toca el aparato que quieres conectar. Al terminar, usa Abrir Nexo."
     if accion == "homeview":
         pantalla.AVISOS.append("homeview"); return "Home view en el Echo."
     if accion == "ajustes":
@@ -1722,6 +1749,7 @@ button{font-size:18px;padding:14px 8px;border:0;border-radius:14px;background:#3
 <button class="o" onclick="ec('homeview')">Home view</button><button class="o" onclick="ec('ajustes')">Ajustes</button>
 <button class="o" onclick="ec('brillo_menos')">Brillo −</button><button class="o" onclick="ec('brillo_mas')">Brillo +</button>
 <button class="o" onclick="ec('vol_menos')">Volumen −</button><button class="o" onclick="ec('vol_mas')">Volumen +</button>
+<button class="o" onclick="ec('bluetooth')" style="grid-column:1/3">Bluetooth del Echo</button>
 <button class="o" onclick="ec('recargar')" style="grid-column:1/3">Abrir Nexo en el Echo</button>
 <button class="o" onclick="rap('pausa la música')">Pausa música</button><button class="o" onclick="rap('qué hora es')">Qué hora es</button></div>
 <div id="r"></div><script>

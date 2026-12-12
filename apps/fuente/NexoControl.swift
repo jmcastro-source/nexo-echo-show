@@ -119,7 +119,7 @@ struct EchoVista: View {
                 boton("Home view", "homeview"); boton("Ajustes en el Echo", "ajustes")
                 boton("Brillo +", "brillo_mas"); boton("Brillo −", "brillo_menos")
                 boton("Volumen +", "vol_mas"); boton("Volumen −", "vol_menos")
-                boton("Abrir Nexo en el Echo", "recargar")
+                boton("Bluetooth del Echo", "bluetooth"); boton("Abrir Nexo en el Echo", "recargar")
             }
             Text(aviso).foregroundColor(.secondary)
             Spacer()
