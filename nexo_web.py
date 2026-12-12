@@ -465,6 +465,14 @@ def _rapido(texto):
     """Respuestas al instante (como Alexa), sin pasar por el cerebro lento. Devuelve texto o None."""
     import time as _t
     n = _norm(texto)
+    if re.search(r"\b(bluetooth|blutu|blututh|blue tooth)\b", n):
+        if re.search(r"\b(mac|imac|computadora)\b", n):
+            subprocess.run(["open", "x-apple.systempreferences:com.apple.BluetoothSettings"], timeout=15)
+            return "Abri Bluetooth en tu Mac."
+        try:
+            return _control_echo("bluetooth")
+        except Exception as e:
+            return str(e)
     m_t = re.match(r"^(?:nexo[ ,]*)?(?:dile a claude|pidele a claude|pidele a la computadora|dile a la computadora|haz en la computadora|encargate de)\s+(?:que\s+)?(.{4,})$", n)
     if m_t:
         _tarea_nueva(m_t.group(1))
@@ -1686,27 +1694,37 @@ def _estado_echo():
     return {"conectado": True, "app": app, "nexo": app == "uk.nktnet.webviewkiosk"}
 
 
-def _desbloquear_kiosco():
-    """Abre el panel de Webview Kiosk (dejar apretado Atras) y toca "Unlock"."""
-    if "LockTaskModeState=NONE" in (_adb_out("shell", "dumpsys", "activity", "activities") or ""):
-        return
+def _boton_kiosco(nombre):
+    """Abre el panel de Webview Kiosk (dejar apretado Atras) y toca el boton "Lock" o "Unlock"."""
     _adb_out("shell", "input", "keyevent", "--longpress", "KEYCODE_BACK")
     time.sleep(2)
     _adb_out("shell", "input", "swipe", "480", "380", "480", "100", "300")
     time.sleep(1)
     _adb_out("shell", "uiautomator", "dump", "/sdcard/u.xml", t=20)
     x = _adb_out("shell", "cat", "/sdcard/u.xml") or ""
-    m = re.search(r'text="Unlock"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    m = re.search(r'text="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % nombre, x)
     if m:
         a, b, c, d = map(int, m.groups())
         _adb_out("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
         time.sleep(2)
 
 
+def _kiosco_bloqueado():
+    return "LockTaskModeState=LOCKED" in (_adb_out("shell", "dumpsys", "activity", "activities") or "")
+
+
+def _desbloquear_kiosco():
+    if _kiosco_bloqueado():
+        _boton_kiosco("Unlock")
+
+
 def _control_echo(accion):
     """Botones de la app del celular: solo cosas seguras del Echo."""
     if accion == "recargar" or accion == "abrir_nexo":
         _adb_out("shell", "monkey", "-p", "uk.nktnet.webviewkiosk", "-c", "android.intent.category.LAUNCHER", "1")
+        time.sleep(3)
+        if not _kiosco_bloqueado():
+            _boton_kiosco("Lock")
         return "Abrí Nexo en el Echo."
     if accion == "bluetooth":
         if not _estado_echo()["conectado"]:

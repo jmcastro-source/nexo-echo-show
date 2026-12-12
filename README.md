@@ -30,6 +30,7 @@ Para que te funcione igual que a mí, usa el mismo software: LineageOS 18.1 en u
 | Cámara | Video casi en vivo `/camara/ver`, aviso por movimiento, varias cámaras |
 | Calendario / Recordatorios | Se leen de las apps de tu Mac |
 | iMessage / FaceTime | Con confirmación ("¿lo envío?") antes de actuar |
+| Bluetooth | «Nexo, abre Bluetooth» (Echo) o «abre Bluetooth del Mac»; para volver, «Abrir Nexo» desde Nexo Control |
 | Música | Apple Music por voz: "pon mi playlist de…" |
 | Control del Mac | Volumen, silencio, apagar pantalla, cerrar apps (no las protegidas), buscar en Google |
 | Nexo Control | App para iPhone, iPad y Mac: hablar, luces, Echo, iMac y tus aparatos con pantalla |
